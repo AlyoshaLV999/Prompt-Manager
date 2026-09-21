@@ -3,29 +3,12 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication,
-    QDialog,
-    QDialogButtonBox,
-    QFormLayout,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QKeySequenceEdit,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
-    QMainWindow,
-    QMenu,
-    QMessageBox,
-    QPushButton,
-    QSizePolicy,
-    QSplitter,
-    QTextEdit,
-    QToolButton,
-    QVBoxLayout,
-    QWidget,
+    QApplication, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout,
+    QLabel, QKeySequenceEdit, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+    QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter, QTextEdit, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from .editor import MarkdownEditor
@@ -36,7 +19,7 @@ from .storage import StorageError
 
 APP_STYLESHEET = """
 QMainWindow, QDialog { background: #f5f6fa; color: #1f2430; }
-QFrame#Sidebar, QFrame#EditorCard, QFrame#ToolbarCard, QFrame#FillCard {
+QFrame#Sidebar, QFrame#EditorCard, QFrame#ToolbarCard, QFrame#FillCard, QFrame#TemporaryCard {
     background: #ffffff; border: 1px solid #e6e8ef; border-radius: 16px;
 }
 QLabel#AppTitle { font-size: 26px; font-weight: 700; color: #151923; }
@@ -55,7 +38,7 @@ QPushButton#PrimaryButton, QToolButton#PrimaryButton { background: #6d5ce7; colo
 QPushButton#PrimaryButton:hover { background: #5e4ed3; }
 QPushButton#DangerButton { color: #c33850; background: #fff0f2; }
 QPushButton#MiniButton { padding: 5px 10px; border-radius: 8px; }
-QPushButton#CategoryButton:checked { background: #6d5ce7; color: white; }
+QPushButton#CategoryButton:checked, QPushButton#TemporaryButton:checked { background: #6d5ce7; color: white; }
 QListWidget { background: transparent; border: none; outline: none; }
 QListWidget::item { margin: 3px 0; border-radius: 10px; }
 QListWidget::item:selected { background: #eeecff; }
@@ -160,17 +143,14 @@ class SettingsDialog(QDialog):
         self.setMinimumWidth(460)
         root = QVBoxLayout(self)
         form = QFormLayout()
-        labels = {
-            "insert_replace": "插入替换占位符",
-            "insert_import": "插入导入占位符",
-            "settings": "打开设置",
-        }
+        labels = {"insert_replace": "插入替换占位符", "insert_import": "插入导入占位符", "settings": "打开设置"}
         for key, label in labels.items():
             edit = QKeySequenceEdit(QKeySequence(shortcuts.get(key, DEFAULT_SHORTCUTS[key])))
             form.addRow(label, edit)
             self.shortcut_edits[key] = edit
         root.addLayout(form)
-        tip = QLabel("快捷键会自动保存到本地设置；编辑器的折叠快捷键遵循 Ctrl + / Ctrl -。")
+        tip = QLabel("快捷键会自动保存到本地设置；编辑器折叠快捷键遵循 Ctrl + / Ctrl -。\n"
+                     "Ctrl W 扩选，Ctrl C/X 复制或剪切整行，Alt Shift ↑/↓ 交换相邻行。")
         tip.setObjectName("Hint")
         tip.setWordWrap(True)
         root.addWidget(tip)
@@ -198,10 +178,15 @@ class MainWindow(QMainWindow):
         self.current_prompt_id: int | None = None
         self.current_kind = "prompt"
         self._loading_editor = False
+        self._loading_temporary = False
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
         self._autosave_timer.setInterval(650)
         self._autosave_timer.timeout.connect(self._auto_save)
+        self._temporary_autosave_timer = QTimer(self)
+        self._temporary_autosave_timer.setSingleShot(True)
+        self._temporary_autosave_timer.setInterval(450)
+        self._temporary_autosave_timer.timeout.connect(self._save_temporary_text)
         self._shortcuts: list[QShortcut] = []
         self.setWindowTitle("Prompt Manager")
         self.setMinimumSize(1080, 720)
@@ -271,7 +256,13 @@ class MainWindow(QMainWindow):
         self.prompt_list = QListWidget()
         self.prompt_list.currentItemChanged.connect(self._select_prompt)
         self.prompt_list.itemDoubleClicked.connect(lambda _item: self.use_current_prompt())
-        side_layout.addWidget(self.prompt_list)
+        side_layout.addWidget(self.prompt_list, 1)
+        self.temporary_text_button = QPushButton("临时文本")
+        self.temporary_text_button.setObjectName("TemporaryButton")
+        self.temporary_text_button.setCheckable(True)
+        self.temporary_text_button.setToolTip("打开或关闭持久保存的临时文本面板")
+        self.temporary_text_button.clicked.connect(self.toggle_temporary_text)
+        side_layout.addWidget(self.temporary_text_button)
         splitter.addWidget(sidebar)
 
         editor = QFrame()
@@ -287,22 +278,46 @@ class MainWindow(QMainWindow):
         self.meta_label.setObjectName("Meta")
         header.addWidget(self.meta_label)
         editor_layout.addLayout(header)
+
         form = QFormLayout()
         form.setVerticalSpacing(10)
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("例如：产品需求分析")
-        self.content_edit = MarkdownEditor()
-        self.content_edit.setPlaceholderText(
-            "输入 Markdown 提示词。\n\n=====REPLACE: 主题=====\n=====IMPORT: 代码质量要求====="
-        )
-        self.content_edit.setMinimumHeight(390)
-        self.name_edit.textChanged.connect(self._schedule_autosave)
-        self.content_edit.textChanged.connect(self._on_content_changed)
         form.addRow("名称", self.name_edit)
-        form.addRow("内容", self.content_edit)
-        editor_layout.addLayout(form, 1)
+        editor_layout.addLayout(form)
+
+        self.editing_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.editing_splitter.setChildrenCollapsible(False)
+        content_panel = QWidget()
+        content_layout = QVBoxLayout(content_panel)
+        content_layout.setContentsMargins(0, 0, 6, 0)
+        content_label = QLabel("内容")
+        content_label.setObjectName("Meta")
+        self.content_edit = MarkdownEditor()
+        self.content_edit.setPlaceholderText("输入 Markdown 提示词。\n\n=====REPLACE: 主题=====\n=====IMPORT: 代码质量要求=====")
+        self.content_edit.setMinimumHeight(390)
+        content_layout.addWidget(content_label)
+        content_layout.addWidget(self.content_edit, 1)
+        self.editing_splitter.addWidget(content_panel)
+
+        self.temporary_panel = QFrame()
+        self.temporary_panel.setObjectName("TemporaryCard")
+        temporary_layout = QVBoxLayout(self.temporary_panel)
+        temporary_layout.setContentsMargins(12, 12, 12, 12)
+        temporary_label = QLabel("临时文本")
+        temporary_label.setStyleSheet("font-size: 16px; font-weight: 700;")
+        self.temporary_text_edit = QTextEdit()
+        self.temporary_text_edit.setAcceptRichText(False)
+        self.temporary_text_edit.setPlaceholderText("这里的内容会自动保存，可作为临时记录区使用。")
+        self.temporary_text_edit.setPlainText(self.service.settings().get("temporary_text", ""))
+        temporary_layout.addWidget(temporary_label)
+        temporary_layout.addWidget(self.temporary_text_edit, 1)
+        self.editing_splitter.addWidget(self.temporary_panel)
+        self.temporary_panel.setVisible(False)
+        self.editing_splitter.setSizes([900, 900])
+        editor_layout.addWidget(self.editing_splitter, 1)
         editor_layout.addLayout(self._build_format_toolbar())
-        hint = QLabel("修改会自动保存。Ctrl W 扩选；Ctrl + / Ctrl - 折叠；Ctrl Alt I/R 插入占位符。")
+        hint = QLabel("修改会自动保存。Ctrl W 扩选；Ctrl C/X 复制或剪切整行；Alt Shift ↑/↓ 移动行；Ctrl + / Ctrl - 折叠。")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         editor_layout.addWidget(hint)
@@ -320,6 +335,10 @@ class MainWindow(QMainWindow):
         splitter.setSizes([350, 900])
         root.addWidget(splitter, 1)
         self.setCentralWidget(central)
+
+        self.name_edit.textChanged.connect(self._schedule_autosave)
+        self.content_edit.textChanged.connect(self._on_content_changed)
+        self.temporary_text_edit.textChanged.connect(self._schedule_temporary_autosave)
         self.statusBar().showMessage("准备就绪")
 
     def _build_format_toolbar(self) -> QHBoxLayout:
@@ -374,6 +393,30 @@ class MainWindow(QMainWindow):
             shortcut.activated.connect(callback)
             self._shortcuts.append(shortcut)
 
+    def toggle_temporary_text(self) -> None:
+        """Show or hide the persistent temporary-text editor."""
+
+        visible = not self.temporary_panel.isVisible()
+        self.temporary_panel.setVisible(visible)
+        self.temporary_text_button.setChecked(visible)
+        if visible:
+            self.editing_splitter.setSizes([1, 1])
+            self.temporary_text_edit.setFocus()
+
+    def _schedule_temporary_autosave(self) -> None:
+        """Debounce temporary text writes so each keystroke does not hit SQLite."""
+
+        if not self._loading_temporary:
+            self._temporary_autosave_timer.start()
+
+    def _save_temporary_text(self) -> None:
+        """Persist the global temporary note in the existing settings table."""
+
+        try:
+            self.service.save_settings({"temporary_text": self.temporary_text_edit.toPlainText()})
+        except StorageError as exc:
+            self.statusBar().showMessage(f"临时文本保存失败：{exc}", 3500)
+
     def switch_category(self, kind: str) -> None:
         """Switch the visible category and start a new entry if necessary."""
 
@@ -404,9 +447,6 @@ class MainWindow(QMainWindow):
                 item = self.prompt_list.item(index)
                 if item.data(Qt.ItemDataRole.UserRole) == select_id:
                     self.prompt_list.setCurrentItem(item)
-                    if not load_selection:
-                        self._loading_editor = True
-                        self._loading_editor = False
                     return
         if prompts:
             self.prompt_list.setCurrentRow(0)
@@ -425,9 +465,7 @@ class MainWindow(QMainWindow):
         self.current_prompt_id = prompt.id
         self.name_edit.setText(prompt.name)
         self.content_edit.setPlainText(prompt.content)
-        self.content_edit.set_import_candidates(
-            item.name for item in self.service.list_prompts("fixed") if item.id != prompt.id
-        )
+        self.content_edit.set_import_candidates(item.name for item in self.service.list_prompts("fixed") if item.id != prompt.id)
         self._update_meta(prompt)
         self.delete_button.setEnabled(True)
         self._loading_editor = False
@@ -447,9 +485,7 @@ class MainWindow(QMainWindow):
         self.prompt_list.clearSelection()
         self.name_edit.clear()
         self.content_edit.clear()
-        self.content_edit.set_import_candidates(
-            item.name for item in self.service.list_prompts("fixed")
-        )
+        self.content_edit.set_import_candidates(item.name for item in self.service.list_prompts("fixed"))
         self.meta_label.setText("新建")
         self.delete_button.setEnabled(False)
         self._loading_editor = False
@@ -476,12 +512,10 @@ class MainWindow(QMainWindow):
                 prompt = self.service.create_prompt(name, content, self.current_kind)
                 self.current_prompt_id = prompt.id
                 self.delete_button.setEnabled(True)
-                self.refresh_prompt_list(prompt.id, load_selection=False)
+                self.refresh_prompt_list(prompt.id)
                 self.statusBar().showMessage("已自动创建", 2200)
             else:
-                prompt = self.service.update_prompt(
-                    self.current_prompt_id, name, content, self.current_kind
-                )
+                prompt = self.service.update_prompt(self.current_prompt_id, name, content, self.current_kind)
                 self._update_meta(prompt)
                 self.statusBar().showMessage("已自动保存", 1800)
             self.autosave_label.setText("已自动保存")
@@ -517,9 +551,7 @@ class MainWindow(QMainWindow):
         if self.current_prompt_id is None:
             return
         answer = QMessageBox.question(
-            self,
-            "删除提示词",
-            "确定删除当前条目吗？已记忆的占位符输入也会一并删除。",
+            self, "删除提示词", "确定删除当前条目吗？已记忆的占位符输入也会一并删除。",
             QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
             QMessageBox.StandardButton.Cancel,
         )
@@ -565,3 +597,12 @@ class MainWindow(QMainWindow):
 
     def _show_error(self, message: str) -> None:
         QMessageBox.critical(self, "无法完成操作", message)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
+        """Flush debounced edits before the repository is closed by the app."""
+
+        self._autosave_timer.stop()
+        self._temporary_autosave_timer.stop()
+        self._auto_save()
+        self._save_temporary_text()
+        event.accept()

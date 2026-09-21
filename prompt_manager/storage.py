@@ -73,18 +73,10 @@ class PromptRepository:
                 );
                 """
             )
-            columns = {
-                str(row["name"])
-                for row in self.connection.execute("PRAGMA table_info(prompts)")
-            }
+            columns = {str(row["name"]) for row in self.connection.execute("PRAGMA table_info(prompts)")}
             if "kind" not in columns:
-                self.connection.execute(
-                    "ALTER TABLE prompts ADD COLUMN kind TEXT NOT NULL DEFAULT 'prompt'"
-                )
-            self.connection.execute(
-                "CREATE INDEX IF NOT EXISTS idx_prompts_kind_updated "
-                "ON prompts(kind, updated_at DESC)"
-            )
+                self.connection.execute("ALTER TABLE prompts ADD COLUMN kind TEXT NOT NULL DEFAULT 'prompt'")
+            self.connection.execute("CREATE INDEX IF NOT EXISTS idx_prompts_kind_updated ON prompts(kind, updated_at DESC)")
 
     def list_prompts(self, kind: str | None = None) -> list[Prompt]:
         """Return prompts, optionally restricted to ``prompt`` or ``fixed``."""
@@ -92,14 +84,13 @@ class PromptRepository:
         with self._lock:
             if kind is None:
                 rows = self.connection.execute(
-                    "SELECT id, name, content, kind, created_at, updated_at "
-                    "FROM prompts ORDER BY kind, updated_at DESC, name COLLATE NOCASE"
+                    "SELECT id, name, content, kind, created_at, updated_at FROM prompts "
+                    "ORDER BY kind, updated_at DESC, name COLLATE NOCASE"
                 ).fetchall()
             else:
                 rows = self.connection.execute(
-                    "SELECT id, name, content, kind, created_at, updated_at "
-                    "FROM prompts WHERE kind = ? ORDER BY updated_at DESC, name COLLATE NOCASE",
-                    (kind,),
+                    "SELECT id, name, content, kind, created_at, updated_at FROM prompts "
+                    "WHERE kind = ? ORDER BY updated_at DESC, name COLLATE NOCASE", (kind,)
                 ).fetchall()
         return [self._row_to_prompt(row) for row in rows]
 
@@ -108,8 +99,7 @@ class PromptRepository:
 
         with self._lock:
             row = self.connection.execute(
-                "SELECT id, name, content, kind, created_at, updated_at "
-                "FROM prompts WHERE id = ?",
+                "SELECT id, name, content, kind, created_at, updated_at FROM prompts WHERE id = ?",
                 (prompt_id,),
             ).fetchone()
         return self._row_to_prompt(row) if row else None
@@ -118,18 +108,12 @@ class PromptRepository:
         """Find a prompt by case-insensitive name."""
 
         with self._lock:
-            if kind is None:
-                row = self.connection.execute(
-                    "SELECT id, name, content, kind, created_at, updated_at "
-                    "FROM prompts WHERE name = ? COLLATE NOCASE",
-                    (name,),
-                ).fetchone()
-            else:
-                row = self.connection.execute(
-                    "SELECT id, name, content, kind, created_at, updated_at "
-                    "FROM prompts WHERE name = ? COLLATE NOCASE AND kind = ?",
-                    (name, kind),
-                ).fetchone()
+            query = "SELECT id, name, content, kind, created_at, updated_at FROM prompts WHERE name = ? COLLATE NOCASE"
+            params: tuple[object, ...] = (name,)
+            if kind is not None:
+                query += " AND kind = ?"
+                params += (kind,)
+            row = self.connection.execute(query, params).fetchone()
         return self._row_to_prompt(row) if row else None
 
     def create_prompt(self, name: str, content: str, kind: str = "prompt") -> Prompt:
@@ -139,8 +123,7 @@ class PromptRepository:
         try:
             with self._lock, self.connection:
                 cursor = self.connection.execute(
-                    "INSERT INTO prompts(name, content, kind, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO prompts(name, content, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
                     (name, content, kind, now, now),
                 )
                 prompt_id = int(cursor.lastrowid)
@@ -159,8 +142,7 @@ class PromptRepository:
         try:
             with self._lock, self.connection:
                 cursor = self.connection.execute(
-                    "UPDATE prompts SET name = ?, content = ?, kind = ?, updated_at = ? "
-                    "WHERE id = ?",
+                    "UPDATE prompts SET name = ?, content = ?, kind = ?, updated_at = ? WHERE id = ?",
                     (name, content, kind, utc_now(), prompt_id),
                 )
                 if cursor.rowcount == 0:
@@ -190,8 +172,7 @@ class PromptRepository:
 
         with self._lock:
             rows = self.connection.execute(
-                "SELECT placeholder_title, value FROM placeholder_values WHERE prompt_id = ?",
-                (prompt_id,),
+                "SELECT placeholder_title, value FROM placeholder_values WHERE prompt_id = ?", (prompt_id,)
             ).fetchall()
         return {str(row["placeholder_title"]): str(row["value"]) for row in rows}
 
@@ -202,9 +183,8 @@ class PromptRepository:
         try:
             with self._lock, self.connection:
                 self.connection.executemany(
-                    "INSERT INTO placeholder_values(prompt_id, placeholder_title, value, updated_at) "
-                    "VALUES (?, ?, ?, ?) ON CONFLICT(prompt_id, placeholder_title) DO UPDATE SET "
-                    "value = excluded.value, updated_at = excluded.updated_at",
+                    "INSERT INTO placeholder_values(prompt_id, placeholder_title, value, updated_at) VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(prompt_id, placeholder_title) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                     rows,
                 )
         except sqlite3.Error as exc:
@@ -214,9 +194,7 @@ class PromptRepository:
         """Return all persisted application settings."""
 
         with self._lock:
-            rows = self.connection.execute(
-                "SELECT setting_key, setting_value FROM app_settings"
-            ).fetchall()
+            rows = self.connection.execute("SELECT setting_key, setting_value FROM app_settings").fetchall()
         return {str(row["setting_key"]): str(row["setting_value"]) for row in rows}
 
     def save_settings(self, settings: Mapping[str, str]) -> None:
@@ -243,10 +221,6 @@ class PromptRepository:
     @staticmethod
     def _row_to_prompt(row: sqlite3.Row) -> Prompt:
         return Prompt(
-            id=int(row["id"]),
-            name=str(row["name"]),
-            content=str(row["content"]),
-            kind=str(row["kind"] or "prompt"),
-            created_at=str(row["created_at"]),
-            updated_at=str(row["updated_at"]),
+            id=int(row["id"]), name=str(row["name"]), content=str(row["content"]),
+            kind=str(row["kind"] or "prompt"), created_at=str(row["created_at"]), updated_at=str(row["updated_at"]),
         )

@@ -9,13 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .models import Prompt
-from .placeholders import (
-    IMPORT_PATTERN,
-    PlaceholderError,
-    extract_imports,
-    extract_placeholders,
-    render_replacements,
-)
+from .placeholders import IMPORT_PATTERN, PlaceholderError, extract_imports, extract_placeholders, render_replacements
 from .storage import PromptRepository, StorageError
 
 
@@ -64,9 +58,7 @@ class PromptService:
 
         clean_name, clean_content, clean_kind = self._validate_prompt(name, content, kind)
         try:
-            return self.repository.update_prompt(
-                prompt_id, clean_name, clean_content, clean_kind
-            )
+            return self.repository.update_prompt(prompt_id, clean_name, clean_content, clean_kind)
         except StorageError as exc:
             raise ValidationError(str(exc)) from exc
 
@@ -78,18 +70,16 @@ class PromptService:
     def placeholders_for(self, prompt: Prompt | str) -> list[str]:
         """Return ordered unique replacement titles."""
 
-        content = prompt.content if isinstance(prompt, Prompt) else prompt
         try:
-            return extract_placeholders(content)
+            return extract_placeholders(prompt.content if isinstance(prompt, Prompt) else prompt)
         except PlaceholderError as exc:
             raise ValidationError(str(exc)) from exc
 
     def imports_for(self, prompt: Prompt | str) -> list[str]:
         """Return ordered unique fixed-preset references."""
 
-        content = prompt.content if isinstance(prompt, Prompt) else prompt
         try:
-            return extract_imports(content)
+            return extract_imports(prompt.content if isinstance(prompt, Prompt) else prompt)
         except PlaceholderError as exc:
             raise ValidationError(str(exc)) from exc
 
@@ -104,12 +94,7 @@ class PromptService:
         self.repository.save_placeholder_values(prompt_id, values.items())
 
     def render(self, prompt: Prompt, values: Mapping[str, str]) -> str:
-        """Expand imports recursively, then replace user-input markers.
-
-        Missing imports remain visible so copying never silently loses content.
-        Cycles are also preserved as a readable marker instead of recursing
-        forever.
-        """
+        """Expand imports recursively, then replace user-input markers."""
 
         def expand(content: str, stack: tuple[str, ...]) -> str:
             def replace(match: re.Match[str]) -> str:
@@ -123,8 +108,7 @@ class PromptService:
 
             return IMPORT_PATTERN.sub(replace, content)
 
-        expanded = expand(prompt.content, (prompt.name,))
-        return render_replacements(expanded, values)
+        return render_replacements(expand(prompt.content, (prompt.name,)), values)
 
     def settings(self) -> dict[str, str]:
         """Return persisted UI settings."""
@@ -136,9 +120,7 @@ class PromptService:
 
         self.repository.save_settings(settings)
 
-    def _validate_prompt(
-        self, name: str, content: str, kind: str
-    ) -> tuple[str, str, str]:
+    def _validate_prompt(self, name: str, content: str, kind: str) -> tuple[str, str, str]:
         clean_name = name.strip()
         if not clean_name:
             raise ValidationError("提示词名称不能为空")

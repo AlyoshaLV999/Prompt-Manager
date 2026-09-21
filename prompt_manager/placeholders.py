@@ -23,9 +23,7 @@ def _extract(pattern: re.Pattern[str], content: str) -> list[str]:
         if not title:
             raise PlaceholderError("占位符标题不能为空")
         if len(title) > MAX_PLACEHOLDER_TITLE_LENGTH:
-            raise PlaceholderError(
-                f"占位符标题不能超过 {MAX_PLACEHOLDER_TITLE_LENGTH} 个字符"
-            )
+            raise PlaceholderError(f"占位符标题不能超过 {MAX_PLACEHOLDER_TITLE_LENGTH} 个字符")
         if title not in seen:
             titles.append(title)
             seen.add(title)

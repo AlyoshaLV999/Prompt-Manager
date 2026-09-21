@@ -19,9 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(description="Prompt Manager")
     parser.add_argument(
-        "--data-dir",
-        type=Path,
-        default=None,
+        "--data-dir", type=Path, default=None,
         help="Override the directory used for the local SQLite database.",
     )
     return parser

@@ -16,19 +16,10 @@ def main() -> int:
     except ImportError:
         print("PyInstaller 未安装，请先执行: python -m pip install -r requirements-build.txt")
         return 1
-    command = [
-        sys.executable,
-        "-m",
-        "PyInstaller",
-        "--noconfirm",
-        "--clean",
-        "--onefile",
-        "--windowed",
-        "--name",
-        "PromptManager",
-        str(root / "launcher.py"),
-    ]
-    result = subprocess.run(command, cwd=root, check=False)
+    result = subprocess.run([
+        sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile",
+        "--windowed", "--name", "PromptManager", str(root / "launcher.py"),
+    ], cwd=root, check=False)
     if result.returncode == 0:
         print(f"构建完成，输出目录：{root / 'dist'}")
     return result.returncode
