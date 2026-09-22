@@ -37,7 +37,7 @@ QPushButton:hover, QToolButton:hover { background: #e2e4ef; }
 QPushButton#PrimaryButton, QToolButton#PrimaryButton { background: #6d5ce7; color: white; }
 QPushButton#PrimaryButton:hover { background: #5e4ed3; }
 QPushButton#DangerButton { color: #c33850; background: #fff0f2; }
-QPushButton#MiniButton { padding: 5px 10px; border-radius: 8px; }
+QPushButton#MiniButton { padding: 3px 6px; border-radius: 7px; }
 QPushButton#CategoryButton:checked, QPushButton#TemporaryButton:checked { background: #6d5ce7; color: white; }
 QListWidget { background: transparent; border: none; outline: none; }
 QListWidget::item { margin: 3px 0; border-radius: 10px; }
@@ -46,9 +46,9 @@ QFrame#GroupRow { background: #eef0ff; border: 1px solid #d6d2ff; border-radius:
 QToolButton#GroupToggleButton { padding: 0; color: #5146a6; font-weight: 700; }
 QFrame#PinnedSection { background: #fff7df; border: 1px solid #f2d88b; border-radius: 10px; }
 QFrame#UngroupedSection { background: #f4f5f8; border: 1px solid #e1e3e9; border-radius: 10px; }
-QPushButton#PinButton { padding: 5px 8px; border-radius: 8px; }
+QPushButton#PinButton { padding: 2px 5px; border-radius: 7px; }
 QPushButton#PinButton:checked { background: #ffe49b; color: #795700; }
-QPushButton#GroupActionButton { padding: 5px 8px; border-radius: 8px; }
+QPushButton#GroupActionButton { padding: 2px 5px; border-radius: 7px; }
 QScrollBar:vertical { width: 8px; background: transparent; }
 QScrollBar::handle:vertical { background: #d5d8e2; border-radius: 4px; min-height: 28px; }
 """
@@ -126,8 +126,8 @@ class PromptListRow(QWidget):
         self._full_name = prompt.name
         self._max_name_length = max_name_length
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 8, 8, 8)
-        layout.setSpacing(4)
+        layout.setContentsMargins(8, 4, 5, 4)
+        layout.setSpacing(2)
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         title = QLabel()
@@ -135,21 +135,21 @@ class PromptListRow(QWidget):
         title.setToolTip(prompt.name)
         title.setMinimumWidth(0)
         title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        pin_button = QPushButton("置顶" if not prompt.is_pinned else "取消置顶")
+        pin_button = QPushButton("📌" if not prompt.is_pinned else "📍")
         pin_button.setObjectName("PinButton")
-        pin_button.setFixedWidth(62)
+        pin_button.setFixedWidth(26)
         pin_button.setCheckable(True)
         pin_button.setChecked(prompt.is_pinned)
         pin_button.setToolTip("将条目放到分组列表下方的置顶区域")
         pin_button.clicked.connect(lambda checked: self.pin_requested.emit(self.prompt_id, checked))
-        group_button = QPushButton("分组")
+        group_button = QPushButton("☰")
         group_button.setObjectName("GroupActionButton")
-        group_button.setFixedWidth(48)
+        group_button.setFixedWidth(26)
         group_button.setToolTip("设置条目所属分组")
         group_button.clicked.connect(lambda: self.group_requested.emit(self.prompt_id, group_button))
-        copy_button = QPushButton("复制")
+        copy_button = QPushButton("▣")
         copy_button.setObjectName("MiniButton")
-        copy_button.setFixedWidth(48)
+        copy_button.setFixedWidth(26)
         copy_button.setToolTip("使用上次保存的占位符值复制")
         copy_button.clicked.connect(lambda: self.quick_copy_requested.emit(self.prompt_id))
         layout.addWidget(title)
@@ -187,8 +187,8 @@ class GroupListRow(QFrame):
         self._max_name_length = max_name_length
         self.setObjectName("GroupRow")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 7, 7, 7)
-        layout.setSpacing(4)
+        layout.setContentsMargins(8, 4, 5, 4)
+        layout.setSpacing(2)
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         toggle = QToolButton()
@@ -205,13 +205,13 @@ class GroupListRow(QFrame):
         name_label.setStyleSheet("font-weight: 700; color: #5146a6;")
         count_label = QLabel(f"{count} 条")
         count_label.setObjectName("Meta")
-        rename = QPushButton("重命名")
+        rename = QPushButton("✎")
         rename.setObjectName("MiniButton")
-        rename.setFixedWidth(62)
+        rename.setFixedWidth(26)
         rename.clicked.connect(lambda: self.rename_requested.emit(group_id))
-        delete = QPushButton("删除")
+        delete = QPushButton("🗑")
         delete.setObjectName("MiniButton")
-        delete.setFixedWidth(48)
+        delete.setFixedWidth(26)
         delete.clicked.connect(lambda: self.delete_requested.emit(group_id))
         layout.addWidget(toggle)
         layout.addWidget(name_label, 1)
@@ -507,7 +507,7 @@ class MainWindow(QMainWindow):
         temporary_layout.addWidget(self.temporary_text_edit, 1)
         self.editing_splitter.addWidget(self.temporary_panel)
         self.temporary_panel.setVisible(False)
-        self.editing_splitter.setSizes([900, 900])
+        self.editing_splitter.setSizes([1080, 900])
         editor_layout.addWidget(self.editing_splitter, 1)
         editor_layout.addLayout(self._build_format_toolbar())
         hint = QLabel("修改会自动保存。Ctrl W 扩选；Ctrl C/X 复制或剪切整行；Alt Shift ↑/↓ 移动行；Ctrl + / Ctrl - 折叠。")
