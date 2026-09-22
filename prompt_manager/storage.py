@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from .models import Prompt
+from .models import Prompt, PromptGroup
 
 
 def utc_now() -> str:
@@ -125,7 +125,7 @@ def _backup_sqlite_database(source_path: Path, database_path: Path) -> None:
 class PromptRepository:
     """Thread-safe repository backed by a local SQLite database."""
 
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(self, database_path: Path) -> None:
         self.database_path = database_path.expanduser()
@@ -160,7 +160,19 @@ class PromptRepository:
                     content TEXT NOT NULL,
                     kind TEXT NOT NULL DEFAULT 'prompt',
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    group_id INTEGER REFERENCES prompt_groups(id) ON DELETE SET NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    is_pinned INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS prompt_groups (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(kind, name COLLATE NOCASE)
                 );
                 CREATE TABLE IF NOT EXISTS placeholder_values (
                     prompt_id INTEGER NOT NULL,
@@ -179,7 +191,14 @@ class PromptRepository:
             columns = {str(row["name"]) for row in self.connection.execute("PRAGMA table_info(prompts)")}
             if "kind" not in columns:
                 self.connection.execute("ALTER TABLE prompts ADD COLUMN kind TEXT NOT NULL DEFAULT 'prompt'")
-            self.connection.execute("CREATE INDEX IF NOT EXISTS idx_prompts_kind_updated ON prompts(kind, updated_at DESC)")
+            if "group_id" not in columns:
+                self.connection.execute("ALTER TABLE prompts ADD COLUMN group_id INTEGER REFERENCES prompt_groups(id) ON DELETE SET NULL")
+            if "sort_order" not in columns:
+                self.connection.execute("ALTER TABLE prompts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+            if "is_pinned" not in columns:
+                self.connection.execute("ALTER TABLE prompts ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
+            self.connection.execute("CREATE INDEX IF NOT EXISTS idx_prompts_kind_order ON prompts(kind, is_pinned, group_id, sort_order)")
+            self.connection.execute("CREATE INDEX IF NOT EXISTS idx_prompt_groups_kind_order ON prompt_groups(kind, sort_order)")
             self.connection.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
     def list_prompts(self, kind: str | None = None) -> list[Prompt]:
@@ -188,13 +207,15 @@ class PromptRepository:
         with self._lock:
             if kind is None:
                 rows = self.connection.execute(
-                    "SELECT id, name, content, kind, created_at, updated_at FROM prompts "
-                    "ORDER BY kind, updated_at DESC, name COLLATE NOCASE"
+                    "SELECT id, name, content, kind, created_at, updated_at, group_id, sort_order, is_pinned FROM prompts "
+                    "ORDER BY kind, is_pinned DESC, CASE WHEN is_pinned = 1 THEN 0 ELSE COALESCE(group_id, -1) END, "
+                    "sort_order, updated_at DESC, name COLLATE NOCASE"
                 ).fetchall()
             else:
                 rows = self.connection.execute(
-                    "SELECT id, name, content, kind, created_at, updated_at FROM prompts "
-                    "WHERE kind = ? ORDER BY updated_at DESC, name COLLATE NOCASE", (kind,)
+                    "SELECT id, name, content, kind, created_at, updated_at, group_id, sort_order, is_pinned FROM prompts "
+                    "WHERE kind = ? ORDER BY is_pinned DESC, CASE WHEN is_pinned = 1 THEN 0 ELSE COALESCE(group_id, -1) END, "
+                    "sort_order, updated_at DESC, name COLLATE NOCASE", (kind,)
                 ).fetchall()
         return [self._row_to_prompt(row) for row in rows]
 
@@ -203,7 +224,7 @@ class PromptRepository:
 
         with self._lock:
             row = self.connection.execute(
-                "SELECT id, name, content, kind, created_at, updated_at FROM prompts WHERE id = ?",
+                "SELECT id, name, content, kind, created_at, updated_at, group_id, sort_order, is_pinned FROM prompts WHERE id = ?",
                 (prompt_id,),
             ).fetchone()
         return self._row_to_prompt(row) if row else None
@@ -212,7 +233,7 @@ class PromptRepository:
         """Find a prompt by case-insensitive name."""
 
         with self._lock:
-            query = "SELECT id, name, content, kind, created_at, updated_at FROM prompts WHERE name = ? COLLATE NOCASE"
+            query = "SELECT id, name, content, kind, created_at, updated_at, group_id, sort_order, is_pinned FROM prompts WHERE name = ? COLLATE NOCASE"
             params: tuple[object, ...] = (name,)
             if kind is not None:
                 query += " AND kind = ?"
@@ -227,8 +248,8 @@ class PromptRepository:
         try:
             with self._lock, self.connection:
                 cursor = self.connection.execute(
-                    "INSERT INTO prompts(name, content, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                    (name, content, kind, now, now),
+                    "INSERT INTO prompts(name, content, kind, created_at, updated_at, sort_order) VALUES (?, ?, ?, ?, ?, ?)",
+                    (name, content, kind, now, now, self._next_prompt_order(kind, None, False)),
                 )
                 prompt_id = int(cursor.lastrowid)
         except sqlite3.IntegrityError as exc:
@@ -270,6 +291,122 @@ class PromptRepository:
                 self.connection.execute("DELETE FROM prompts WHERE id = ?", (prompt_id,))
         except sqlite3.Error as exc:
             raise StorageError("删除提示词失败") from exc
+
+    def list_groups(self, kind: str) -> list[PromptGroup]:
+        """Return first-level groups in their user-defined order."""
+
+        with self._lock:
+            rows = self.connection.execute(
+                "SELECT id, name, kind, sort_order FROM prompt_groups WHERE kind = ? "
+                "ORDER BY sort_order, name COLLATE NOCASE", (kind,)
+            ).fetchall()
+        return [self._row_to_group(row) for row in rows]
+
+    def create_group(self, name: str, kind: str) -> PromptGroup:
+        """Create a group at the end of its category."""
+
+        try:
+            with self._lock, self.connection:
+                cursor = self.connection.execute(
+                    "INSERT INTO prompt_groups(name, kind, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    (name, kind, self._next_group_order(kind), utc_now(), utc_now()),
+                )
+                group_id = int(cursor.lastrowid)
+        except sqlite3.IntegrityError as exc:
+            raise StorageError("分组名称已存在") from exc
+        except sqlite3.Error as exc:
+            raise StorageError("创建分组失败") from exc
+        group = self.get_group(group_id)
+        if group is None:
+            raise StorageError("创建分组后无法读取记录")
+        return group
+
+    def get_group(self, group_id: int) -> PromptGroup | None:
+        """Return one group or ``None`` when it no longer exists."""
+
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT id, name, kind, sort_order FROM prompt_groups WHERE id = ?", (group_id,)
+            ).fetchone()
+        return self._row_to_group(row) if row else None
+
+    def update_group(self, group_id: int, name: str) -> PromptGroup:
+        """Rename a group without changing its category or members."""
+
+        try:
+            with self._lock, self.connection:
+                cursor = self.connection.execute(
+                    "UPDATE prompt_groups SET name = ?, updated_at = ? WHERE id = ?",
+                    (name, utc_now(), group_id),
+                )
+                if cursor.rowcount == 0:
+                    raise StorageError("要修改的分组不存在")
+        except StorageError:
+            raise
+        except sqlite3.IntegrityError as exc:
+            raise StorageError("分组名称已存在") from exc
+        except sqlite3.Error as exc:
+            raise StorageError("重命名分组失败") from exc
+        group = self.get_group(group_id)
+        if group is None:
+            raise StorageError("重命名分组后无法读取记录")
+        return group
+
+    def delete_group(self, group_id: int) -> None:
+        """Delete a group and leave its prompts as ungrouped entries."""
+
+        try:
+            with self._lock, self.connection:
+                self.connection.execute("DELETE FROM prompt_groups WHERE id = ?", (group_id,))
+        except sqlite3.Error as exc:
+            raise StorageError("删除分组失败") from exc
+
+    def set_prompt_group(self, prompt_id: int, group_id: int | None) -> None:
+        """Assign a prompt to a group or clear its group assignment."""
+
+        try:
+            with self._lock, self.connection:
+                self.connection.execute("UPDATE prompts SET group_id = ? WHERE id = ?", (group_id, prompt_id))
+        except sqlite3.Error as exc:
+            raise StorageError("设置提示词分组失败") from exc
+
+    def set_prompt_pinned(self, prompt_id: int, pinned: bool) -> None:
+        """Set or clear a prompt's pinned state."""
+
+        try:
+            with self._lock, self.connection:
+                row = self.connection.execute(
+                    "SELECT kind, group_id FROM prompts WHERE id = ?", (prompt_id,)
+                ).fetchone()
+                if row is None:
+                    raise StorageError("要设置置顶状态的提示词不存在")
+                if pinned:
+                    next_order = int(self.connection.execute(
+                        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM prompts WHERE kind = ? AND is_pinned = 1",
+                        (str(row["kind"]),),
+                    ).fetchone()[0])
+                else:
+                    next_order = self._next_prompt_order(str(row["kind"]), row["group_id"], False)
+                self.connection.execute(
+                    "UPDATE prompts SET is_pinned = ?, sort_order = ? WHERE id = ?",
+                    (int(pinned), next_order, prompt_id),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError("设置置顶状态失败") from exc
+        except StorageError:
+            raise
+
+    def reorder_prompts(self, prompt_ids: Iterable[int]) -> None:
+        """Persist the order of prompts within one visible list bucket."""
+
+        try:
+            with self._lock, self.connection:
+                self.connection.executemany(
+                    "UPDATE prompts SET sort_order = ? WHERE id = ?",
+                    [(index, prompt_id) for index, prompt_id in enumerate(prompt_ids)],
+                )
+        except sqlite3.Error as exc:
+            raise StorageError("保存提示词排列顺序失败") from exc
 
     def get_placeholder_values(self, prompt_id: int) -> dict[str, str]:
         """Return all remembered placeholder values for one prompt."""
@@ -327,4 +464,24 @@ class PromptRepository:
         return Prompt(
             id=int(row["id"]), name=str(row["name"]), content=str(row["content"]),
             kind=str(row["kind"] or "prompt"), created_at=str(row["created_at"]), updated_at=str(row["updated_at"]),
+            group_id=int(row["group_id"]) if row["group_id"] is not None else None,
+            sort_order=int(row["sort_order"] or 0), is_pinned=bool(row["is_pinned"]),
         )
+
+    @staticmethod
+    def _row_to_group(row: sqlite3.Row) -> PromptGroup:
+        return PromptGroup(id=int(row["id"]), name=str(row["name"]), kind=str(row["kind"]), sort_order=int(row["sort_order"] or 0))
+
+    def _next_prompt_order(self, kind: str, group_id: int | None, pinned: bool) -> int:
+        row = self.connection.execute(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM prompts "
+            "WHERE kind = ? AND group_id IS ? AND is_pinned = ?",
+            (kind, group_id, int(pinned)),
+        ).fetchone()
+        return int(row[0])
+
+    def _next_group_order(self, kind: str) -> int:
+        row = self.connection.execute(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM prompt_groups WHERE kind = ?", (kind,)
+        ).fetchone()
+        return int(row[0])
