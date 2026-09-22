@@ -152,3 +152,59 @@ def default_data_directory() -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "PromptManager"
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "prompt-manager"
+
+
+LEGACY_DATABASE_NAMES = (
+    "prompts.sqlite3",
+    "prompts.db",
+    "prompt_manager.sqlite3",
+    "prompt_manager.db",
+    "PromptManager.sqlite3",
+    "PromptManager.db",
+    "prompt.db",
+)
+
+
+def legacy_database_candidates(explicit_path: Path | None = None) -> tuple[Path, ...]:
+    """Return likely database locations used by older source or exe builds.
+
+    New releases always write to :func:`default_data_directory`.  These
+    candidates exist only to provide a one-time bridge for releases that wrote
+    the database beside the executable, in the working directory, or into a
+    PyInstaller extraction directory.
+
+    :param explicit_path: Optional user-selected legacy database path.  It is
+        checked first and is useful when the old database was stored elsewhere.
+    :return: Deduplicated candidate paths in migration priority order.
+    """
+
+    roots: list[Path] = []
+    if explicit_path is not None:
+        roots.append(explicit_path.expanduser())
+    configured_path = os.environ.get("PROMPT_MANAGER_LEGACY_DATABASE")
+    if configured_path:
+        roots.append(Path(configured_path).expanduser())
+
+    executable_dir = Path(sys.executable).resolve().parent
+    roots.extend((executable_dir, Path.cwd()))
+    package_root = Path(__file__).resolve().parent.parent
+    if package_root not in roots:
+        roots.append(package_root)
+    extraction_dir = getattr(sys, "_MEIPASS", None)
+    if extraction_dir:
+        roots.append(Path(extraction_dir))
+
+    candidates: list[Path] = []
+    seen: set[Path] = set()
+    for root in roots:
+        if root.suffix.lower() in {".db", ".sqlite", ".sqlite3"}:
+            candidate_paths = (root,)
+        else:
+            candidate_paths = tuple(root / name for name in LEGACY_DATABASE_NAMES)
+            candidate_paths += tuple(root / "data" / name for name in LEGACY_DATABASE_NAMES)
+        for candidate in candidate_paths:
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                candidates.append(candidate)
+    return tuple(candidates)

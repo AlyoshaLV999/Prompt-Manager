@@ -7,6 +7,7 @@ import threading
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from .models import Prompt
 
@@ -21,21 +22,123 @@ class StorageError(RuntimeError):
     """Raised when the local database cannot complete an operation."""
 
 
+def migrate_legacy_database(database_path: Path, legacy_paths: Iterable[Path]) -> Path | None:
+    """Migrate the first recognized legacy database into ``database_path``.
+
+    The migration only runs when the new database does not exist.  SQLite's
+    backup API is used instead of copying bytes so an active WAL journal is
+    included consistently.  The result is written to a temporary file in the
+    target directory and published only after the backup passes an integrity
+    check, leaving the original database untouched.
+
+    :param database_path: Destination of the persistent application database.
+    :param legacy_paths: Candidate database files from older releases.
+    :return: The source path when a migration occurred, otherwise ``None``.
+    :raises StorageError: If a candidate exists but is corrupt or cannot be
+        copied safely.
+    """
+
+    database_path = database_path.expanduser()
+    if database_path.exists():
+        return None
+
+    try:
+        database_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise StorageError(f"无法创建提示词数据目录: {database_path.parent}") from exc
+    destination_resolved = database_path.resolve()
+    seen: set[Path] = set()
+    for candidate in legacy_paths:
+        source_path = candidate.expanduser()
+        resolved_source = source_path.resolve()
+        if resolved_source in seen:
+            continue
+        seen.add(resolved_source)
+        if resolved_source == destination_resolved or not source_path.is_file():
+            continue
+        if not _contains_prompt_schema(source_path):
+            continue
+        try:
+            _backup_sqlite_database(source_path, database_path)
+        except (OSError, sqlite3.DatabaseError) as exc:
+            raise StorageError(f"无法迁移旧提示词数据库: {source_path}") from exc
+        return source_path
+    return None
+
+
+def _readonly_connection(database_path: Path) -> sqlite3.Connection:
+    """Open a SQLite file read-only, including its sidecar WAL when present."""
+
+    uri = f"{database_path.resolve().as_uri()}?mode=ro"
+    return sqlite3.connect(uri, uri=True)
+
+
+def _contains_prompt_schema(database_path: Path) -> bool:
+    """Return whether a candidate is a readable Prompt Manager database."""
+
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = _readonly_connection(database_path)
+        row = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prompts'"
+        ).fetchone()
+        if row is None:
+            return False
+        check = connection.execute("PRAGMA quick_check").fetchone()
+        return bool(check and str(check[0]).lower() == "ok")
+    except sqlite3.DatabaseError as exc:
+        raise StorageError(f"旧提示词数据库无法读取: {database_path}") from exc
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def _backup_sqlite_database(source_path: Path, database_path: Path) -> None:
+    """Create an atomic SQLite backup without modifying the source file."""
+
+    temporary_path = database_path.with_name(f".{database_path.name}.migration-{uuid4().hex}.tmp")
+    source_connection: sqlite3.Connection | None = None
+    target_connection: sqlite3.Connection | None = None
+    try:
+        source_connection = _readonly_connection(source_path)
+        target_connection = sqlite3.connect(temporary_path)
+        source_connection.backup(target_connection, pages=1_000)
+        integrity = target_connection.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or str(integrity[0]).lower() != "ok":
+            raise sqlite3.DatabaseError("迁移后的数据库完整性检查失败")
+        target_connection.close()
+        target_connection = None
+        source_connection.close()
+        source_connection = None
+        if database_path.exists():
+            temporary_path.unlink(missing_ok=True)
+            return
+        temporary_path.replace(database_path)
+    finally:
+        if target_connection is not None:
+            target_connection.close()
+        if source_connection is not None:
+            source_connection.close()
+        temporary_path.unlink(missing_ok=True)
+
+
 class PromptRepository:
     """Thread-safe repository backed by a local SQLite database."""
 
+    SCHEMA_VERSION = 2
+
     def __init__(self, database_path: Path) -> None:
-        self.database_path = database_path
-        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        self.database_path = database_path.expanduser()
         self._lock = threading.RLock()
         self._connection: sqlite3.Connection | None = None
         try:
+            self.database_path.parent.mkdir(parents=True, exist_ok=True)
             self._connection = sqlite3.connect(self.database_path)
             self._connection.row_factory = sqlite3.Row
             self._connection.execute("PRAGMA foreign_keys = ON")
             self._connection.execute("PRAGMA journal_mode = WAL")
             self._initialize_schema()
-        except sqlite3.Error as exc:
+        except (OSError, sqlite3.Error) as exc:
             self.close()
             raise StorageError(f"无法打开提示词数据库: {self.database_path}") from exc
 
@@ -77,6 +180,7 @@ class PromptRepository:
             if "kind" not in columns:
                 self.connection.execute("ALTER TABLE prompts ADD COLUMN kind TEXT NOT NULL DEFAULT 'prompt'")
             self.connection.execute("CREATE INDEX IF NOT EXISTS idx_prompts_kind_updated ON prompts(kind, updated_at DESC)")
+            self.connection.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
     def list_prompts(self, kind: str | None = None) -> list[Prompt]:
         """Return prompts, optionally restricted to ``prompt`` or ``fixed``."""
