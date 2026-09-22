@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QCloseEvent, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QHBoxLayout, QLabel, QKeySequenceEdit, QLineEdit, QListWidget, QListWidgetItem,
@@ -44,8 +44,7 @@ QListWidget::item { margin: 3px 0; border-radius: 10px; }
 QListWidget::item:selected { background: #eeecff; }
 QFrame#GroupRow { background: #eef0ff; border: 1px solid #d6d2ff; border-radius: 10px; }
 QToolButton#GroupToggleButton { padding: 0; color: #5146a6; font-weight: 700; }
-QFrame#PinnedSection { background: #fff7df; border: 1px solid #f2d88b; border-radius: 10px; }
-QFrame#UngroupedSection { background: #f4f5f8; border: 1px solid #e1e3e9; border-radius: 10px; }
+QFrame#SectionDivider { background: #dfe2e9; border: none; }
 QPushButton#PinButton { padding: 2px 5px; border-radius: 7px; }
 QPushButton#PinButton:checked { background: #ffe49b; color: #795700; }
 QPushButton#GroupActionButton { padding: 2px 5px; border-radius: 7px; }
@@ -140,15 +139,14 @@ class PromptListRow(QWidget):
         pin_button.setFixedWidth(26)
         pin_button.setCheckable(True)
         pin_button.setChecked(prompt.is_pinned)
-        pin_button.setToolTip("将条目放到分组列表下方的置顶区域")
+        pin_button.setToolTip("置顶条目")
         pin_button.clicked.connect(lambda checked: self.pin_requested.emit(self.prompt_id, checked))
         group_button = QPushButton("☰")
         group_button.setObjectName("GroupActionButton")
         group_button.setFixedWidth(26)
         group_button.setToolTip("设置条目所属分组")
         group_button.clicked.connect(lambda: self.group_requested.emit(self.prompt_id, group_button))
-        copy_button = QPushButton("▣")
-        copy_button.setObjectName("MiniButton")
+        copy_button = CopyButton()
         copy_button.setFixedWidth(26)
         copy_button.setToolTip("使用上次保存的占位符值复制")
         copy_button.clicked.connect(lambda: self.quick_copy_requested.emit(self.prompt_id))
@@ -172,6 +170,27 @@ class PromptListRow(QWidget):
             if width <= 0
             else self._title_label.fontMetrics().elidedText(compact_name, Qt.TextElideMode.ElideRight, width)
         )
+
+
+class CopyButton(QPushButton):
+    """Button showing the standard two-overlapping-squares copy glyph."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("MiniButton")
+        self.setAccessibleName("复制")
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Paint two offset outlines so the icon is independent of system fonts."""
+
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(self.palette().buttonText().color())
+        pen.setWidthF(1.4)
+        painter.setPen(pen)
+        painter.drawRect(10, 4, 10, 10)
+        painter.drawRect(5, 9, 10, 10)
 
 
 class GroupListRow(QFrame):
@@ -237,16 +256,13 @@ class GroupListRow(QFrame):
 
 
 class SectionListRow(QFrame):
-    """Non-interactive heading for pinned and ungrouped prompt buckets."""
+    """A non-interactive divider between groups and the remaining prompts."""
 
-    def __init__(self, text: str, pinned: bool = False) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.setObjectName("PinnedSection" if pinned else "UngroupedSection")
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 6, 10, 6)
-        label = QLabel(text)
-        label.setStyleSheet("font-weight: 700;")
-        layout.addWidget(label)
+        self.setObjectName("SectionDivider")
+        self.setFixedHeight(1)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
 
 class FillPromptDialog(QDialog):
@@ -669,12 +685,10 @@ class MainWindow(QMainWindow):
             if not self._collapsed_group_ids[group.id]:
                 for prompt in prompts_by_group[group.id]:
                     self._add_prompt_item(prompt)
-        if pinned:
-            self._add_section_item("置顶条目", pinned=True)
+        if pinned or ungrouped:
+            self._add_section_item()
             for prompt in pinned:
                 self._add_prompt_item(prompt)
-        if ungrouped:
-            self._add_section_item("未分组条目")
             for prompt in ungrouped:
                 self._add_prompt_item(prompt)
         self.prompt_list.blockSignals(False)
@@ -711,11 +725,13 @@ class MainWindow(QMainWindow):
         self.prompt_list.addItem(item)
         self.prompt_list.setItemWidget(item, row)
 
-    def _add_section_item(self, text: str, pinned: bool = False) -> None:
+    def _add_section_item(self) -> None:
+        """Insert the separator before pinned and ungrouped prompts."""
+
         item = QListWidgetItem()
         item.setData(ITEM_TYPE_ROLE, ITEM_SECTION)
         item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        row = SectionListRow(text, pinned)
+        row = SectionListRow()
         item.setSizeHint(row.sizeHint())
         self.prompt_list.addItem(item)
         self.prompt_list.setItemWidget(item, row)
