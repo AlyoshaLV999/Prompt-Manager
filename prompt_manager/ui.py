@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QHBoxLayout, QLabel, QKeySequenceEdit, QLineEdit, QListWidget, QListWidgetItem,
     QInputDialog, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
-    QTextEdit, QToolButton, QVBoxLayout, QWidget,
+    QSpinBox, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .editor import MarkdownEditor
@@ -43,6 +43,7 @@ QListWidget { background: transparent; border: none; outline: none; }
 QListWidget::item { margin: 3px 0; border-radius: 10px; }
 QListWidget::item:selected { background: #eeecff; }
 QFrame#GroupRow { background: #eef0ff; border: 1px solid #d6d2ff; border-radius: 10px; }
+QToolButton#GroupToggleButton { padding: 0; color: #5146a6; font-weight: 700; }
 QFrame#PinnedSection { background: #fff7df; border: 1px solid #f2d88b; border-radius: 10px; }
 QFrame#UngroupedSection { background: #f4f5f8; border: 1px solid #e1e3e9; border-radius: 10px; }
 QPushButton#PinButton { padding: 5px 8px; border-radius: 8px; }
@@ -57,12 +58,21 @@ DEFAULT_SHORTCUTS = {
     "insert_import": "Ctrl+Alt+I",
     "settings": "Ctrl+,",
 }
+DEFAULT_ITEM_NAME_MAX_LENGTH = 10
 
 PROMPT_ID_ROLE = Qt.ItemDataRole.UserRole
 ITEM_TYPE_ROLE = Qt.ItemDataRole.UserRole + 1
 ITEM_PROMPT = "prompt"
 ITEM_GROUP = "group"
 ITEM_SECTION = "section"
+
+
+def truncate_display_name(name: str, max_length: int) -> str:
+    """Return a compact, loss-aware name for the narrow navigation column."""
+
+    if max_length < 1 or len(name) <= max_length:
+        return name
+    return f"{name[:max_length]}..."
 
 
 class PromptListWidget(QListWidget):
@@ -73,6 +83,7 @@ class PromptListWidget(QListWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
         self.setDropIndicatorShown(True)
@@ -109,32 +120,58 @@ class PromptListRow(QWidget):
     group_requested = Signal(int, object)
     pin_requested = Signal(int, bool)
 
-    def __init__(self, prompt: Prompt) -> None:
+    def __init__(self, prompt: Prompt, max_name_length: int) -> None:
         super().__init__()
         self.prompt_id = prompt.id
+        self._full_name = prompt.name
+        self._max_name_length = max_name_length
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 8, 8, 8)
-        title = QLabel(prompt.name)
+        layout.setSpacing(4)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        title = QLabel()
+        self._title_label = title
         title.setToolTip(prompt.name)
-        title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        title.setMinimumWidth(0)
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         pin_button = QPushButton("置顶" if not prompt.is_pinned else "取消置顶")
         pin_button.setObjectName("PinButton")
+        pin_button.setFixedWidth(62)
         pin_button.setCheckable(True)
         pin_button.setChecked(prompt.is_pinned)
         pin_button.setToolTip("将条目放到分组列表下方的置顶区域")
         pin_button.clicked.connect(lambda checked: self.pin_requested.emit(self.prompt_id, checked))
         group_button = QPushButton("分组")
         group_button.setObjectName("GroupActionButton")
+        group_button.setFixedWidth(48)
         group_button.setToolTip("设置条目所属分组")
         group_button.clicked.connect(lambda: self.group_requested.emit(self.prompt_id, group_button))
         copy_button = QPushButton("复制")
         copy_button.setObjectName("MiniButton")
+        copy_button.setFixedWidth(48)
         copy_button.setToolTip("使用上次保存的占位符值复制")
         copy_button.clicked.connect(lambda: self.quick_copy_requested.emit(self.prompt_id))
         layout.addWidget(title)
         layout.addWidget(pin_button)
         layout.addWidget(group_button)
         layout.addWidget(copy_button)
+        self._update_title()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Keep the title visibly elided as the row receives its list width."""
+
+        super().resizeEvent(event)
+        self._update_title()
+
+    def _update_title(self) -> None:
+        compact_name = truncate_display_name(self._full_name, self._max_name_length)
+        width = self._title_label.width()
+        self._title_label.setText(
+            compact_name
+            if width <= 0
+            else self._title_label.fontMetrics().elidedText(compact_name, Qt.TextElideMode.ElideRight, width)
+        )
 
 
 class GroupListRow(QFrame):
@@ -144,27 +181,59 @@ class GroupListRow(QFrame):
     rename_requested = Signal(int)
     delete_requested = Signal(int)
 
-    def __init__(self, group_id: int, name: str, count: int, collapsed: bool) -> None:
+    def __init__(self, group_id: int, name: str, count: int, collapsed: bool, max_name_length: int) -> None:
         super().__init__()
+        self._full_name = name
+        self._max_name_length = max_name_length
         self.setObjectName("GroupRow")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 7, 7, 7)
-        toggle = QPushButton(("▶ " if collapsed else "▼ ") + name)
-        toggle.setFlat(True)
-        toggle.setStyleSheet("text-align: left; font-weight: 700; color: #5146a6;")
+        layout.setSpacing(4)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        toggle = QToolButton()
+        toggle.setObjectName("GroupToggleButton")
+        toggle.setText("▶" if collapsed else "▼")
+        toggle.setFixedWidth(24)
+        toggle.setToolTip("展开或收起分组")
         toggle.clicked.connect(lambda: self.toggle_requested.emit(group_id))
+        name_label = QLabel()
+        self._name_label = name_label
+        name_label.setToolTip(name)
+        name_label.setMinimumWidth(0)
+        name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        name_label.setStyleSheet("font-weight: 700; color: #5146a6;")
         count_label = QLabel(f"{count} 条")
         count_label.setObjectName("Meta")
         rename = QPushButton("重命名")
         rename.setObjectName("MiniButton")
+        rename.setFixedWidth(62)
         rename.clicked.connect(lambda: self.rename_requested.emit(group_id))
         delete = QPushButton("删除")
         delete.setObjectName("MiniButton")
+        delete.setFixedWidth(48)
         delete.clicked.connect(lambda: self.delete_requested.emit(group_id))
-        layout.addWidget(toggle, 1)
+        layout.addWidget(toggle)
+        layout.addWidget(name_label, 1)
         layout.addWidget(count_label)
         layout.addWidget(rename)
         layout.addWidget(delete)
+        self._update_name()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Keep the group title inside the fixed-width navigation column."""
+
+        super().resizeEvent(event)
+        self._update_name()
+
+    def _update_name(self) -> None:
+        compact_name = truncate_display_name(self._full_name, self._max_name_length)
+        width = self._name_label.width()
+        self._name_label.setText(
+            compact_name
+            if width <= 0
+            else self._name_label.fontMetrics().elidedText(compact_name, Qt.TextElideMode.ElideRight, width)
+        )
 
 
 class SectionListRow(QFrame):
@@ -242,6 +311,11 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.service = service
         self.shortcut_edits: dict[str, QKeySequenceEdit] = {}
+        settings = service.settings()
+        try:
+            item_name_max_length = int(settings.get("item_name_max_length", DEFAULT_ITEM_NAME_MAX_LENGTH))
+        except (TypeError, ValueError):
+            item_name_max_length = DEFAULT_ITEM_NAME_MAX_LENGTH
         self.setWindowTitle("设置")
         self.setMinimumWidth(460)
         root = QVBoxLayout(self)
@@ -251,6 +325,12 @@ class SettingsDialog(QDialog):
             edit = QKeySequenceEdit(QKeySequence(shortcuts.get(key, DEFAULT_SHORTCUTS[key])))
             form.addRow(label, edit)
             self.shortcut_edits[key] = edit
+        self.item_name_length_edit = QSpinBox()
+        self.item_name_length_edit.setRange(1, 100)
+        self.item_name_length_edit.setValue(max(1, min(100, item_name_max_length)))
+        self.item_name_length_edit.setSuffix(" 个字符")
+        self.item_name_length_edit.setToolTip("导航栏中条目和分组名称超过此长度时显示省略号")
+        form.addRow("名称显示长度", self.item_name_length_edit)
         root.addLayout(form)
         tip = QLabel("快捷键会自动保存到本地设置；编辑器折叠快捷键遵循 Ctrl + / Ctrl -。\n"
                      "Ctrl W 扩选，Ctrl C/X 复制或剪切整行，Alt Shift ↑/↓ 交换相邻行。")
@@ -264,6 +344,7 @@ class SettingsDialog(QDialog):
 
     def _save(self) -> None:
         values = {key: edit.keySequence().toString() for key, edit in self.shortcut_edits.items()}
+        values["item_name_max_length"] = str(self.item_name_length_edit.value())
         try:
             self.service.save_settings(values)
         except StorageError as exc:
@@ -281,6 +362,7 @@ class MainWindow(QMainWindow):
         self.current_prompt_id: int | None = None
         self.current_kind = "prompt"
         self._collapsed_group_ids: dict[int, bool] = {}
+        self.item_name_max_length = self._read_item_name_max_length(self.service.settings())
         self._loading_editor = False
         self._loading_temporary = False
         self._autosave_timer = QTimer(self)
@@ -342,10 +424,11 @@ class MainWindow(QMainWindow):
         category_bar.addStretch()
         root.addLayout(category_bar)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setChildrenCollapsible(False)
+        columns = QHBoxLayout()
+        columns.setSpacing(14)
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(250)
         side_layout = QVBoxLayout(sidebar)
         side_layout.setContentsMargins(14, 14, 14, 14)
         side_header = QHBoxLayout()
@@ -373,7 +456,7 @@ class MainWindow(QMainWindow):
         self.temporary_text_button.setToolTip("打开或关闭持久保存的临时文本面板")
         self.temporary_text_button.clicked.connect(self.toggle_temporary_text)
         side_layout.addWidget(self.temporary_text_button)
-        splitter.addWidget(sidebar)
+        columns.addWidget(sidebar)
 
         editor = QFrame()
         editor.setObjectName("EditorCard")
@@ -452,15 +535,23 @@ class MainWindow(QMainWindow):
         self.autosave_label.setObjectName("Meta")
         actions.addWidget(self.autosave_label)
         editor_layout.addLayout(actions)
-        splitter.addWidget(editor)
-        splitter.setSizes([350, 900])
-        root.addWidget(splitter, 1)
+        columns.addWidget(editor, 1)
+        root.addLayout(columns, 1)
         self.setCentralWidget(central)
 
         self.name_edit.textChanged.connect(self._schedule_autosave)
         self.content_edit.textChanged.connect(self._on_content_changed)
         self.temporary_text_edit.textChanged.connect(self._schedule_temporary_autosave)
         self.statusBar().showMessage("准备就绪")
+
+    @staticmethod
+    def _read_item_name_max_length(settings: dict[str, str]) -> int:
+        """Read and clamp the user-configurable navigation name length."""
+
+        try:
+            return max(1, min(100, int(settings.get("item_name_max_length", DEFAULT_ITEM_NAME_MAX_LENGTH))))
+        except (TypeError, ValueError):
+            return DEFAULT_ITEM_NAME_MAX_LENGTH
 
     def _build_format_toolbar(self) -> QHBoxLayout:
         """Build common Markdown actions and put less-used actions in a menu."""
@@ -610,7 +701,9 @@ class MainWindow(QMainWindow):
         item.setData(PROMPT_ID_ROLE, group_id)
         item.setData(ITEM_TYPE_ROLE, ITEM_GROUP)
         item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
-        row = GroupListRow(group_id, name, count, self._collapsed_group_ids[group_id])
+        row = GroupListRow(
+            group_id, name, count, self._collapsed_group_ids[group_id], self.item_name_max_length,
+        )
         row.toggle_requested.connect(self.toggle_group)
         row.rename_requested.connect(self.rename_group)
         row.delete_requested.connect(self.delete_group)
@@ -632,7 +725,7 @@ class MainWindow(QMainWindow):
         item.setData(PROMPT_ID_ROLE, prompt.id)
         item.setData(ITEM_TYPE_ROLE, ITEM_PROMPT)
         item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled)
-        row = PromptListRow(prompt)
+        row = PromptListRow(prompt, self.item_name_max_length)
         row.quick_copy_requested.connect(self.quick_copy)
         row.group_requested.connect(self._show_group_menu)
         row.pin_requested.connect(self._set_prompt_pinned)
@@ -859,11 +952,17 @@ class MainWindow(QMainWindow):
     def insert_marker(self, kind: str) -> None:
         """Insert a marker at the cursor without blocking the editing flow."""
 
-        marker = "=====REPLACE: 标题=====" if kind == "replace" else "=====IMPORT: 固定预设====="
+        marker = "=====REPLACE: 标题=====" if kind == "replace" else "=====IMPORT: ====="
         cursor = self.content_edit.textCursor()
+        marker_start = cursor.selectionStart() if cursor.hasSelection() else cursor.position()
         cursor.insertText(marker)
+        # Leave the caret inside the marker, immediately before its closing
+        # delimiter, so the suggested label can be edited in place.
+        cursor.setPosition(marker_start + len(marker) - len("====="))
         self.content_edit.setTextCursor(cursor)
         self.content_edit.setFocus()
+        if kind != "replace":
+            self.content_edit._update_import_completion()
 
     def insert_link(self) -> None:
         self.content_edit.wrap_selection("[", "](链接地址)")
@@ -877,7 +976,9 @@ class MainWindow(QMainWindow):
     def open_settings(self) -> None:
         dialog = SettingsDialog(self.service, DEFAULT_SHORTCUTS | self.service.settings(), self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.item_name_max_length = self._read_item_name_max_length(self.service.settings())
             self._install_shortcuts()
+            self.refresh_prompt_list(select_id=self.current_prompt_id, load_selection=False)
             self.statusBar().showMessage("设置已保存", 2500)
 
     def delete_current_prompt(self) -> None:
