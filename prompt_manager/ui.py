@@ -33,6 +33,11 @@ QPushButton, QToolButton {
     border: none; border-radius: 9px; padding: 8px 12px;
     background: #eef0f6; color: #353b4b; font-weight: 600;
 }
+QFrame#SearchReplaceBar {
+    background: #ffffff;
+    border: 1px solid #dfe3eb;
+    border-radius: 10px;
+}
 QPushButton:hover, QToolButton:hover { background: #e2e4ef; }
 QPushButton#PrimaryButton, QToolButton#PrimaryButton { background: #6d5ce7; color: white; }
 QPushButton#PrimaryButton:hover { background: #5e4ed3; }
@@ -266,16 +271,32 @@ class SectionListRow(QFrame):
 
 
 class FillPromptDialog(QDialog):
-    """Collect replacement values and copy a rendered prompt."""
+    """Collect replacement values and render a prompt for copying or reuse."""
 
-    def __init__(self, service: PromptService, prompt: Prompt, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        service: PromptService,
+        prompt: Prompt,
+        parent: QWidget | None = None,
+        *,
+        accept_text: str = "复制到剪贴板",
+        copy_on_accept: bool = True,
+    ) -> None:
         super().__init__(parent)
         self.service = service
         self.prompt = prompt
+        self._accept_text = accept_text
+        self._copy_on_accept = copy_on_accept
+        self._rendered: str | None = None
         self.fields: dict[str, QTextEdit] = {}
         self.setWindowTitle(f"使用提示词 · {prompt.name}")
         self.setMinimumSize(560, 420)
         self._build_ui()
+
+    def rendered_content(self) -> str | None:
+        """Return the rendered prompt once the dialog has been accepted."""
+
+        return self._rendered
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -283,7 +304,7 @@ class FillPromptDialog(QDialog):
         title = QLabel(self.prompt.name)
         title.setObjectName("AppTitle")
         root.addWidget(title)
-        hint = QLabel("填写以下内容后复制，输入会自动记忆到下次使用。")
+        hint = QLabel("填写以下内容，输入会自动记忆到下次使用。")
         hint.setObjectName("Subtitle")
         root.addWidget(hint)
         card = QFrame()
@@ -303,21 +324,26 @@ class FillPromptDialog(QDialog):
             self.fields[placeholder] = field
         root.addWidget(card, 1)
         buttons = QDialogButtonBox()
-        copy_button = buttons.addButton("复制到剪贴板", QDialogButtonBox.ButtonRole.AcceptRole)
-        copy_button.setObjectName("PrimaryButton")
+        accept_button = buttons.addButton(self._accept_text, QDialogButtonBox.ButtonRole.AcceptRole)
+        accept_button.setObjectName("PrimaryButton")
         cancel_button = buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
-        copy_button.clicked.connect(self._copy)
+        accept_button.clicked.connect(self._accept)
         cancel_button.clicked.connect(self.reject)
         root.addWidget(buttons)
 
-    def _copy(self) -> None:
+    def _accept(self) -> None:
+        """Save values, render the prompt, and optionally copy it to the clipboard."""
+
         values = {title: field.toPlainText() for title, field in self.fields.items()}
         try:
             self.service.save_values(self.prompt.id, values)
-            QApplication.clipboard().setText(self.service.render(self.prompt, values))
-            self.accept()
+            self._rendered = self.service.render(self.prompt, values)
         except StorageError as exc:
             QMessageBox.critical(self, "无法保存输入", str(exc))
+            return
+        if self._copy_on_accept:
+            QApplication.clipboard().setText(self._rendered)
+        self.accept()
 
 
 class SettingsDialog(QDialog):
@@ -883,16 +909,46 @@ class MainWindow(QMainWindow):
             self._show_error(str(exc))
 
     def optimize_current_prompt(self, with_file: bool) -> None:
-        """Copy an optimization instruction plus the current editor text."""
+        """Render the current prompt through the fill dialog, then copy an optimization request.
 
-        content = self.content_edit.toPlainText()
-        if not content.strip():
-            self._show_error("编辑内容为空，无法优化提示词")
+        The optimization instruction is prepended to the *rendered* prompt, so
+        placeholders and imports are resolved before the text is sent to an
+        external model.  Without this step the clipboard would contain raw
+        ``=====REPLACE: ...=====`` / ``=====IMPORT: ...=====`` markers.
+        """
+
+        if self.current_prompt_id is None:
+            self._show_error("请先选择或输入一个提示词")
+            return
+        self._autosave_timer.stop()
+        self._auto_save()
+        prompt = self.service.get_prompt(self.current_prompt_id)
+        if prompt is None:
+            self._show_error("提示词已不存在，请刷新后重试")
             return
         instruction = (
             "请你根据我发给你的文件内容，帮我优化以下提示词，并以text格式交付我"
             if with_file else "请你帮我优化以下提示词，并以text格式交付我"
         )
+        try:
+            if self.service.placeholders_for(prompt):
+                dialog = FillPromptDialog(
+                    self.service,
+                    prompt,
+                    self,
+                    accept_text="生成优化指令",
+                    copy_on_accept=False,
+                )
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    return
+                content = dialog.rendered_content()
+                if content is None:
+                    return
+            else:
+                content = self.service.render(prompt, {})
+        except (ValidationError, StorageError) as exc:
+            self._show_error(str(exc))
+            return
         self._copy_to_clipboard(f"{instruction}\n{content}", "优化提示词已复制到剪贴板")
 
     def _select_prompt(self, current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
