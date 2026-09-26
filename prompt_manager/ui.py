@@ -5,13 +5,15 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QAbstractItemView, QDialog, QDialogButtonBox, QFormLayout, QFrame,
+    QApplication, QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QHBoxLayout, QLabel, QKeySequenceEdit, QLineEdit, QListWidget, QListWidgetItem,
     QInputDialog, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
     QSpinBox, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .editor import MarkdownEditor
+from .agent import PROVIDER_DEFAULTS
+from .agent_panel import AgentDockWidget
 from .models import Prompt
 from .service import PromptService, ValidationError
 from .storage import StorageError
@@ -347,12 +349,13 @@ class FillPromptDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
-    """Edit configurable application shortcuts."""
+    """Edit application shortcuts and OpenAI-compatible Agent settings."""
 
     def __init__(self, service: PromptService, shortcuts: dict[str, str], parent=None) -> None:
         super().__init__(parent)
         self.service = service
         self.shortcut_edits: dict[str, QKeySequenceEdit] = {}
+        self.api_key_value = ""
         settings = service.settings()
         try:
             item_name_max_length = int(settings.get("item_name_max_length", DEFAULT_ITEM_NAME_MAX_LENGTH))
@@ -373,9 +376,32 @@ class SettingsDialog(QDialog):
         self.item_name_length_edit.setSuffix(" 个字符")
         self.item_name_length_edit.setToolTip("导航栏中条目和分组名称超过此长度时显示省略号")
         form.addRow("名称显示长度", self.item_name_length_edit)
+        self.agent_provider_edit = QComboBox()
+        self.agent_provider_edit.addItem("OpenAI", "openai")
+        self.agent_provider_edit.addItem("Ollama", "ollama")
+        self.agent_provider_edit.addItem("Gemini", "gemini")
+        provider = settings.get("agent_provider", "openai")
+        if provider not in PROVIDER_DEFAULTS:
+            provider = "openai"
+        provider_index = self.agent_provider_edit.findData(provider)
+        self.agent_provider_edit.setCurrentIndex(max(0, provider_index))
+        form.addRow("Agent 服务商", self.agent_provider_edit)
+        self.agent_base_url_edit = QLineEdit(settings.get("agent_base_url", PROVIDER_DEFAULTS[provider][0]))
+        self.agent_base_url_edit.setPlaceholderText("OpenAI 兼容 API 基础地址")
+        form.addRow("Agent API 地址", self.agent_base_url_edit)
+        self.agent_model_edit = QLineEdit(settings.get("agent_model", PROVIDER_DEFAULTS[provider][1]))
+        self.agent_model_edit.setPlaceholderText("模型名称")
+        form.addRow("Agent 模型", self.agent_model_edit)
+        self._agent_provider = provider
+        self.agent_provider_edit.currentIndexChanged.connect(self._update_agent_provider_defaults)
+        self.agent_api_key_edit = QLineEdit()
+        self.agent_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.agent_api_key_edit.setPlaceholderText("留空时读取 OPENAI_API_KEY 或 GEMINI_API_KEY")
+        form.addRow("API Key（本次运行）", self.agent_api_key_edit)
         root.addLayout(form)
         tip = QLabel("快捷键会自动保存到本地设置；编辑器折叠快捷键遵循 Ctrl + / Ctrl -。\n"
-                     "Ctrl W 扩选，Ctrl C/X 复制或剪切整行，Alt Shift ↑/↓ 交换相邻行。")
+                     "Ctrl W 扩选，Ctrl C/X 复制或剪切整行，Alt Shift ↑/↓ 交换相邻行。\n"
+                     "Gemini 使用 OpenAI 兼容接口；API Key 只保存在本次运行内，不写入本地数据库。")
         tip.setObjectName("Hint")
         tip.setWordWrap(True)
         root.addWidget(tip)
@@ -384,14 +410,30 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
+    def _update_agent_provider_defaults(self) -> None:
+        """Keep default endpoint and model aligned with a provider change."""
+
+        provider = str(self.agent_provider_edit.currentData())
+        old_url, old_model = PROVIDER_DEFAULTS[self._agent_provider]
+        new_url, new_model = PROVIDER_DEFAULTS[provider]
+        if self.agent_base_url_edit.text().strip() == old_url:
+            self.agent_base_url_edit.setText(new_url)
+        if self.agent_model_edit.text().strip() == old_model:
+            self.agent_model_edit.setText(new_model)
+        self._agent_provider = provider
+
     def _save(self) -> None:
         values = {key: edit.keySequence().toString() for key, edit in self.shortcut_edits.items()}
         values["item_name_max_length"] = str(self.item_name_length_edit.value())
+        values["agent_provider"] = str(self.agent_provider_edit.currentData())
+        values["agent_base_url"] = self.agent_base_url_edit.text().strip()
+        values["agent_model"] = self.agent_model_edit.text().strip()
         try:
             self.service.save_settings(values)
         except StorageError as exc:
             QMessageBox.critical(self, "保存设置失败", str(exc))
             return
+        self.api_key_value = self.agent_api_key_edit.text().strip()
         self.accept()
 
 
@@ -421,6 +463,9 @@ class MainWindow(QMainWindow):
         self.resize(1260, 820)
         self.setStyleSheet(APP_STYLESHEET)
         self._build_ui()
+        self.agent_dock = AgentDockWidget(self)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.agent_dock)
+        self.agent_dock.hide()
         self._install_shortcuts()
         self.refresh_prompt_list()
 
@@ -445,8 +490,11 @@ class MainWindow(QMainWindow):
         settings_button.clicked.connect(self.open_settings)
         use_button = QPushButton("使用提示词")
         use_button.clicked.connect(self.use_current_prompt)
+        self.agent_button = QPushButton("Agent")
+        self.agent_button.clicked.connect(self.open_agent)
         toolbar_layout.addWidget(settings_button)
         toolbar_layout.addWidget(use_button)
+        toolbar_layout.addWidget(self.agent_button)
         root.addWidget(toolbar)
 
         category_bar = QHBoxLayout()
@@ -1053,11 +1101,69 @@ class MainWindow(QMainWindow):
 
     def open_settings(self) -> None:
         dialog = SettingsDialog(self.service, DEFAULT_SHORTCUTS | self.service.settings(), self)
+        dialog.agent_api_key_edit.setText(getattr(self, "_agent_api_key", ""))
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._agent_api_key = dialog.api_key_value
             self.item_name_max_length = self._read_item_name_max_length(self.service.settings())
             self._install_shortcuts()
             self.refresh_prompt_list(select_id=self.current_prompt_id, load_selection=False)
             self.statusBar().showMessage("设置已保存", 2500)
+
+    def open_agent(self) -> None:
+        """Show and focus the right-side Agent conversation panel."""
+
+        self.agent_dock.show()
+        self.agent_dock.raise_()
+
+    def execute_agent_tool(self, name: str, arguments: dict[str, object]) -> dict[str, object]:
+        """Run one allow-listed Agent action on the GUI thread.
+
+        :param name: Tool name returned by the configured model.
+        :param arguments: JSON object validated against the tool's required fields.
+        :return: JSON-serializable action result or a user-readable error.
+        """
+
+        try:
+            if name == "list_prompts":
+                kind = arguments.get("kind")
+                prompts = self.service.list_prompts(str(kind) if kind is not None else None)
+                return {"prompts": [{"id": p.id, "name": p.name, "kind": p.kind, "updated_at": p.updated_at} for p in prompts]}
+            if name == "read_prompt":
+                prompt = self.service.get_prompt(int(arguments["prompt_id"]))
+                return {"error": "未找到该提示词"} if prompt is None else {"id": prompt.id, "name": prompt.name, "content": prompt.content, "kind": prompt.kind}
+            if name == "create_prompt":
+                prompt = self.service.create_prompt(str(arguments["name"]), str(arguments["content"]), str(arguments["kind"]))
+                self._focus_agent_prompt(prompt)
+                return {"created": True, "id": prompt.id, "name": prompt.name}
+            if name == "update_prompt":
+                prompt = self.service.update_prompt(int(arguments["prompt_id"]), str(arguments["name"]), str(arguments["content"]), str(arguments["kind"]))
+                self._focus_agent_prompt(prompt)
+                return {"updated": True, "id": prompt.id, "name": prompt.name}
+            if name == "delete_prompt":
+                prompt_id = int(arguments["prompt_id"])
+                if self.service.get_prompt(prompt_id) is None:
+                    return {"error": "未找到该提示词"}
+                self.service.delete_prompt(prompt_id)
+                self.refresh_prompt_list()
+                return {"deleted": True, "id": prompt_id}
+            if name == "select_prompt":
+                prompt = self.service.get_prompt(int(arguments["prompt_id"]))
+                if prompt is None:
+                    return {"error": "未找到该提示词"}
+                self._focus_agent_prompt(prompt)
+                return {"selected": True, "id": prompt.id, "name": prompt.name}
+            return {"error": f"未知工具: {name}"}
+        except (KeyError, TypeError, ValueError, ValidationError, StorageError) as exc:
+            return {"error": str(exc)}
+
+    def _focus_agent_prompt(self, prompt: Prompt) -> None:
+        """Switch to an Agent-selected prompt and expand its group if needed."""
+
+        if prompt.kind != self.current_kind:
+            self.switch_category(prompt.kind)
+        if prompt.group_id is not None:
+            self._collapsed_group_ids[prompt.group_id] = False
+        self.refresh_prompt_list(select_id=prompt.id)
 
     def delete_current_prompt(self) -> None:
         if self.current_prompt_id is None:
