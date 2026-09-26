@@ -445,12 +445,8 @@ class MainWindow(QMainWindow):
         settings_button.clicked.connect(self.open_settings)
         use_button = QPushButton("使用提示词")
         use_button.clicked.connect(self.use_current_prompt)
-        new_button = QPushButton("新建")
-        new_button.setObjectName("PrimaryButton")
-        new_button.clicked.connect(self.new_prompt)
         toolbar_layout.addWidget(settings_button)
         toolbar_layout.addWidget(use_button)
-        toolbar_layout.addWidget(new_button)
         root.addWidget(toolbar)
 
         category_bar = QHBoxLayout()
@@ -497,7 +493,17 @@ class MainWindow(QMainWindow):
         self.temporary_text_button.setCheckable(True)
         self.temporary_text_button.setToolTip("打开或关闭持久保存的临时文本面板")
         self.temporary_text_button.clicked.connect(self.toggle_temporary_text)
-        side_layout.addWidget(self.temporary_text_button)
+        new_button = QPushButton("新建")
+        new_button.setObjectName("PrimaryButton")
+        new_button.setToolTip("新建当前类别的条目")
+        new_button.clicked.connect(self.new_prompt)
+        # Share the bottom row equally: the temporary-text button keeps about
+        # half of its previous width while the new-entry button fits beside it.
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(8)
+        bottom_row.addWidget(self.temporary_text_button, 1)
+        bottom_row.addWidget(new_button, 1)
+        side_layout.addLayout(bottom_row)
         columns.addWidget(sidebar)
 
         editor = QFrame()
