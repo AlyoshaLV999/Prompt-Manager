@@ -15,6 +15,7 @@ PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-2.0-flash"),
 }
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+OLLAMA_MODEL_LIST_TIMEOUT = 10.0
 
 AGENT_TOOLS: list[dict[str, Any]] = [
     {"type": "function", "function": {"name": "list_prompts", "description": "List saved prompts, optionally filtered by kind.", "parameters": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["prompt", "fixed"]}}, "additionalProperties": False}}},
@@ -90,3 +91,59 @@ def request_completion(
         raise AgentRequestError(f"无法连接模型服务: {exc}") from exc
     except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
         raise AgentRequestError(f"模型服务返回的数据格式无效: {exc}") from exc
+
+
+def fetch_ollama_models(base_url: str, *, timeout: float = OLLAMA_MODEL_LIST_TIMEOUT) -> list[str]:
+    """Return the model names installed on a local Ollama server.
+
+    Ollama exposes ``GET /api/tags`` on the server root, independently of the
+    OpenAI-compatible ``/v1`` prefix used for chat completions.  A trailing
+    ``/v1`` segment is therefore stripped before the request is issued.
+
+    :param base_url: Ollama server address, with or without a ``/v1`` suffix.
+    :param timeout: Maximum number of seconds to wait for the server response.
+    :return: Model names in the server's reported order; empty when none exist.
+    :raises AgentRequestError: If the address is invalid, the server cannot be
+        reached, or the response is too large or not a valid Ollama payload.
+    """
+
+    root = base_url.strip().rstrip("/")
+    if not root.startswith(("http://", "https://")):
+        raise AgentRequestError("服务地址必须以 http:// 或 https:// 开头")
+    if root.endswith("/v1"):
+        root = root[: -len("/v1")]
+    endpoint = f"{root}/api/tags"
+    request = urllib.request.Request(endpoint, headers={"Accept": "application/json"}, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise AgentRequestError("Ollama 模型列表响应超过 4 MiB 限制")
+        data = json.loads(body.decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(2048).decode("utf-8", errors="replace")
+        raise AgentRequestError(f"Ollama 返回 HTTP {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise AgentRequestError(f"无法连接 Ollama 服务: {exc}") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AgentRequestError(f"Ollama 返回的数据格式无效: {exc}") from exc
+
+    entries = data.get("models") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise AgentRequestError("Ollama 返回的数据缺少 models 列表")
+    names: list[str] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, dict):
+            raw_name = entry.get("name") or entry.get("model")
+        elif isinstance(entry, str):
+            raw_name = entry
+        else:
+            raw_name = None
+        if not isinstance(raw_name, str):
+            continue
+        name = raw_name.strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names

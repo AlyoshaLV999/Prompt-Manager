@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from .editor import MarkdownEditor
-from .agent import PROVIDER_DEFAULTS
+from .agent import PROVIDER_DEFAULTS, AgentRequestError, fetch_ollama_models
 from .agent_panel import AgentPanel
 from .models import Prompt
 from .service import PromptService, ValidationError
@@ -123,6 +123,43 @@ class _DatabaseBackupThread(QThread):
             self.completed.emit(None, str(exc))
         else:
             self.completed.emit(destination, "")
+
+
+class _ModelFetchThread(QThread):
+    """Query a local Ollama server for its installed models."""
+
+    completed = Signal(object, str)
+
+    def __init__(self, base_url: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.base_url = base_url
+
+    def run(self) -> None:
+        try:
+            models = fetch_ollama_models(self.base_url)
+        except AgentRequestError as exc:
+            self.completed.emit(None, str(exc))
+        else:
+            self.completed.emit(models, "")
+
+
+class _ModelComboBox(QComboBox):
+    """Editable model picker that asks for a refresh whenever its popup opens."""
+
+    refresh_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(24)
+
+    def showPopup(self) -> None:  # noqa: N802 - Qt override
+        """Notify listeners before the popup becomes visible."""
+
+        self.refresh_requested.emit()
+        super().showPopup()
 
 
 def truncate_display_name(name: str, max_length: int) -> str:
@@ -408,6 +445,7 @@ class SettingsDialog(QDialog):
         self.service = service
         self.shortcut_edits: dict[str, QKeySequenceEdit] = {}
         self.api_key_value = ""
+        self._model_thread: _ModelFetchThread | None = None
         settings = service.settings()
         try:
             item_name_max_length = int(settings.get("item_name_max_length", DEFAULT_ITEM_NAME_MAX_LENGTH))
@@ -458,8 +496,16 @@ class SettingsDialog(QDialog):
         self.agent_base_url_edit = QLineEdit(settings.get("agent_base_url", PROVIDER_DEFAULTS[provider][0]))
         self.agent_base_url_edit.setPlaceholderText("OpenAI 兼容 API 基础地址")
         agent_form.addRow("API 地址", self.agent_base_url_edit)
-        self.agent_model_edit = QLineEdit(settings.get("agent_model", PROVIDER_DEFAULTS[provider][1]))
-        self.agent_model_edit.setPlaceholderText("模型名称")
+        self.agent_model_edit = _ModelComboBox()
+        self.agent_model_edit.setCurrentText(settings.get("agent_model", PROVIDER_DEFAULTS[provider][1]))
+        line_edit = self.agent_model_edit.lineEdit()
+        if line_edit is not None:
+            line_edit.setPlaceholderText("模型名称（可直接输入或从下拉列表选择）")
+        self.agent_model_edit.setToolTip(
+            "选择 Ollama 服务商时，展开下拉框会自动获取本地已安装的模型列表；"
+            "其他服务商仍可直接输入模型名称。"
+        )
+        self.agent_model_edit.refresh_requested.connect(self._refresh_agent_models)
         agent_form.addRow("模型", self.agent_model_edit)
         self._agent_provider = provider
         self.agent_provider_edit.currentIndexChanged.connect(self._update_agent_provider_defaults)
@@ -467,7 +513,10 @@ class SettingsDialog(QDialog):
         self.agent_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.agent_api_key_edit.setPlaceholderText("留空时读取 OPENAI_API_KEY 或 GEMINI_API_KEY")
         agent_form.addRow("API Key（本次运行）", self.agent_api_key_edit)
-        tip = QLabel("API Key 只保存在本次运行内，不写入本地数据库。Gemini 使用 OpenAI 兼容接口。")
+        tip = QLabel(
+            "API Key 只保存在本次运行内，不写入本地数据库。Gemini 使用 OpenAI 兼容接口。"
+            "Ollama 模型列表通过本机 /api/tags 获取，需要本地服务已启动。"
+        )
         tip.setObjectName("Hint")
         tip.setWordWrap(True)
         agent_form.addRow(tip)
@@ -487,9 +536,51 @@ class SettingsDialog(QDialog):
         new_url, new_model = PROVIDER_DEFAULTS[provider]
         if self.agent_base_url_edit.text().strip() == old_url:
             self.agent_base_url_edit.setText(new_url)
-        if self.agent_model_edit.text().strip() == old_model:
-            self.agent_model_edit.setText(new_model)
+        if self.agent_model_edit.currentText().strip() == old_model:
+            self.agent_model_edit.setCurrentText(new_model)
         self._agent_provider = provider
+        if provider == "ollama":
+            self._refresh_agent_models()
+
+    def _refresh_agent_models(self) -> None:
+        """Fetch Ollama model names in the background when that provider is active."""
+
+        if str(self.agent_provider_edit.currentData()) != "ollama":
+            return
+        if self._model_thread is not None and self._model_thread.isRunning():
+            return
+        base_url = self.agent_base_url_edit.text().strip()
+        thread = _ModelFetchThread(base_url, self)
+        thread.completed.connect(self._on_agent_models_fetched)
+        thread.finished.connect(self._on_model_thread_finished)
+        self._model_thread = thread
+        thread.start()
+
+    def _on_agent_models_fetched(self, models: object, error: str) -> None:
+        """Replace the combo box entries with detected models, preserving user input."""
+
+        if error:
+            logger.warning("Ollama 模型列表获取失败: %s", error)
+            return
+        if not isinstance(models, list) or not models:
+            return
+        combo = self.agent_model_edit
+        current_text = combo.currentText().strip()
+        names = [str(model) for model in models]
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            combo.addItems(names)
+            combo.setCurrentText(current_text or names[0])
+        finally:
+            combo.blockSignals(False)
+
+    def _on_model_thread_finished(self) -> None:
+        thread = self.sender()
+        if thread is self._model_thread:
+            self._model_thread = None
+        if thread is not None:
+            thread.deleteLater()
 
     def _save(self) -> None:
         values = {key: edit.keySequence().toString() for key, edit in self.shortcut_edits.items()}
@@ -510,7 +601,7 @@ class SettingsDialog(QDialog):
         values["item_name_max_length"] = str(self.item_name_length_edit.value())
         values["agent_provider"] = str(self.agent_provider_edit.currentData())
         values["agent_base_url"] = self.agent_base_url_edit.text().strip()
-        values["agent_model"] = self.agent_model_edit.text().strip()
+        values["agent_model"] = self.agent_model_edit.currentText().strip()
         try:
             self.service.save_settings(values)
         except StorageError as exc:
