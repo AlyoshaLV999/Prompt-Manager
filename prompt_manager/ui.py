@@ -1127,18 +1127,53 @@ class MainWindow(QMainWindow):
             if name == "list_prompts":
                 kind = arguments.get("kind")
                 prompts = self.service.list_prompts(str(kind) if kind is not None else None)
-                return {"prompts": [{"id": p.id, "name": p.name, "kind": p.kind, "updated_at": p.updated_at} for p in prompts]}
+                return {
+                    "prompts": [
+                        {
+                            "id": prompt.id,
+                            "name": prompt.name,
+                            "kind": prompt.kind,
+                            "group_id": prompt.group_id,
+                            "is_pinned": prompt.is_pinned,
+                            "updated_at": prompt.updated_at,
+                        }
+                        for prompt in prompts
+                    ]
+                }
             if name == "read_prompt":
                 prompt = self.service.get_prompt(int(arguments["prompt_id"]))
-                return {"error": "未找到该提示词"} if prompt is None else {"id": prompt.id, "name": prompt.name, "content": prompt.content, "kind": prompt.kind}
+                if prompt is None:
+                    return {"error": "未找到该提示词"}
+                return {
+                    "id": prompt.id,
+                    "name": prompt.name,
+                    "content": prompt.content,
+                    "kind": prompt.kind,
+                    "group_id": prompt.group_id,
+                    "is_pinned": prompt.is_pinned,
+                }
             if name == "create_prompt":
-                prompt = self.service.create_prompt(str(arguments["name"]), str(arguments["content"]), str(arguments["kind"]))
+                prompt = self.service.create_prompt(str(arguments["name"]), str(arguments["content"]),
+                                                    str(arguments["kind"]))
                 self._focus_agent_prompt(prompt)
-                return {"created": True, "id": prompt.id, "name": prompt.name}
+                return {
+                    "created": True,
+                    "id": prompt.id,
+                    "name": prompt.name,
+                    "kind": prompt.kind,
+                    "group_id": prompt.group_id,
+                }
             if name == "update_prompt":
-                prompt = self.service.update_prompt(int(arguments["prompt_id"]), str(arguments["name"]), str(arguments["content"]), str(arguments["kind"]))
+                prompt = self.service.update_prompt(int(arguments["prompt_id"]), str(arguments["name"]),
+                                                    str(arguments["content"]), str(arguments["kind"]))
                 self._focus_agent_prompt(prompt)
-                return {"updated": True, "id": prompt.id, "name": prompt.name}
+                return {
+                    "updated": True,
+                    "id": prompt.id,
+                    "name": prompt.name,
+                    "kind": prompt.kind,
+                    "group_id": prompt.group_id,
+                }
             if name == "delete_prompt":
                 prompt_id = int(arguments["prompt_id"])
                 if self.service.get_prompt(prompt_id) is None:
@@ -1152,6 +1187,68 @@ class MainWindow(QMainWindow):
                     return {"error": "未找到该提示词"}
                 self._focus_agent_prompt(prompt)
                 return {"selected": True, "id": prompt.id, "name": prompt.name}
+            if name == "list_groups":
+                kind = str(arguments["kind"])
+                groups = self.service.list_groups(kind)
+                prompts = self.service.list_prompts(kind)
+                counts: dict[int, int] = {}
+                for prompt in prompts:
+                    if prompt.group_id is not None and not prompt.is_pinned:
+                        counts[prompt.group_id] = counts.get(prompt.group_id, 0) + 1
+                return {
+                    "groups": [
+                        {
+                            "id": group.id,
+                            "name": group.name,
+                            "kind": group.kind,
+                            "sort_order": group.sort_order,
+                            "prompt_count": counts.get(group.id, 0),
+                        }
+                        for group in groups
+                    ]
+                }
+            if name == "create_group":
+                group = self.service.create_group(str(arguments["name"]), str(arguments["kind"]))
+                if group.kind == self.current_kind:
+                    self.refresh_prompt_list(select_id=self.current_prompt_id, load_selection=False)
+                return {
+                    "created": True,
+                    "id": group.id,
+                    "name": group.name,
+                    "kind": group.kind,
+                }
+            if name == "set_prompt_group":
+                prompt_id = int(arguments["prompt_id"])
+                group_id = int(arguments["group_id"])
+                self.service.set_prompt_group(prompt_id, group_id)
+                prompt = self.service.get_prompt(prompt_id)
+                if prompt is None:
+                    return {"error": "未找到该提示词"}
+                self._focus_agent_prompt(prompt)
+                return {
+                    "updated": True,
+                    "id": prompt.id,
+                    "name": prompt.name,
+                    "kind": prompt.kind,
+                    "group_id": prompt.group_id,
+                }
+            if name == "clear_prompt_group":
+                prompt_id = int(arguments["prompt_id"])
+                prompt = self.service.get_prompt(prompt_id)
+                if prompt is None:
+                    return {"error": "未找到该提示词"}
+                self.service.set_prompt_group(prompt_id, None)
+                prompt = self.service.get_prompt(prompt_id)
+                if prompt is None:
+                    return {"error": "未找到该提示词"}
+                self._focus_agent_prompt(prompt)
+                return {
+                    "updated": True,
+                    "id": prompt.id,
+                    "name": prompt.name,
+                    "kind": prompt.kind,
+                    "group_id": None,
+                }
             return {"error": f"未知工具: {name}"}
         except (KeyError, TypeError, ValueError, ValidationError, StorageError) as exc:
             return {"error": str(exc)}

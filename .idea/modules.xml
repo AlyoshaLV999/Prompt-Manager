@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/Prompts.iml" filepath="$PROJECT_DIR$/.idea/Prompts.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/prompt-manager.iml" filepath="$PROJECT_DIR$/.idea/prompt-manager.iml" />
     </modules>
   </component>
 </project>
