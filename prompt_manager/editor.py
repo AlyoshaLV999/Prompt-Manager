@@ -9,8 +9,6 @@ from PySide6.QtCore import QEvent, Qt, QStringListModel, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
-    QKeySequence,
-    QShortcut,
     QSyntaxHighlighter,
     QTextCharFormat,
     QTextCursor,
@@ -361,13 +359,6 @@ class MarkdownEditor(QPlainTextEdit):
         self._search_bar = SearchReplaceBar(self)
         self.document().contentsChanged.connect(self._on_document_changed)
 
-        find_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
-        find_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        find_shortcut.activated.connect(self.open_find_bar)
-        replace_shortcut = QShortcut(QKeySequence("Ctrl+R"), self)
-        replace_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        replace_shortcut.activated.connect(self.open_replace_bar)
-
     def open_find_bar(self) -> None:
         """Show the inline find bar and focus its search field."""
 
@@ -409,10 +400,7 @@ class MarkdownEditor(QPlainTextEdit):
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt override
         """Handle folding, selection expansion, line editing, and completion."""
 
-        modifiers = event.modifiers()
         key = event.key()
-        control = Qt.KeyboardModifier.ControlModifier
-        alt_shift = Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ShiftModifier
 
         # QCompleter normally filters this event, but with a QPlainTextEdit it
         # can occasionally reach the editor as well.  Consume it explicitly
@@ -429,30 +417,6 @@ class MarkdownEditor(QPlainTextEdit):
                 event.accept()
                 return
 
-        if modifiers == control and key == Qt.Key.Key_W:
-            self.expand_selection()
-            return
-        if modifiers == control and key in (Qt.Key.Key_C, Qt.Key.Key_X) and not self.textCursor().hasSelection():
-            self._copy_or_cut_current_line(key == Qt.Key.Key_X)
-            return
-        if modifiers == alt_shift and key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
-            self.move_current_line(-1 if key == Qt.Key.Key_Up else 1)
-            return
-        if modifiers & control:
-            if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
-                if modifiers & Qt.KeyboardModifier.ShiftModifier:
-                    self.expand_all()
-                elif modifiers & Qt.KeyboardModifier.AltModifier:
-                    self.expand_section(recursive=True)
-                else:
-                    self.expand_section(recursive=False)
-                return
-            if key == Qt.Key.Key_Minus:
-                if modifiers & Qt.KeyboardModifier.ShiftModifier:
-                    self.collapse_all()
-                else:
-                    self.collapse_section()
-                return
         if not modifiers and key in (Qt.Key.Key_QuoteDbl, Qt.Key.Key_Apostrophe):
             self.wrap_selection(event.text(), event.text())
             return

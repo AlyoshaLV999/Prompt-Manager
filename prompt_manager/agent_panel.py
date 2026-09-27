@@ -1,4 +1,4 @@
-"""Full-page Agent conversation module with non-blocking provider requests."""
+"""Embedded Agent conversation panel with non-blocking provider requests."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ class _CompletionThread(QThread):
 
 
 class AgentPanel(QWidget):
-    """Provide a full-page chat UI and bounded tool access to the application."""
+    """Provide embedded chat UI and bounded tool access to the application."""
 
     def __init__(self, main_window: QWidget) -> None:
         super().__init__(main_window)
@@ -66,31 +66,23 @@ class AgentPanel(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(26, 22, 26, 18)
-        layout.setSpacing(14)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
         header = QWidget()
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(0, 0, 0, 0)
-        title_box = QVBoxLayout()
         title = QLabel("Agent")
-        title.setObjectName("AppTitle")
-        description = QLabel("通过对话查看和管理提示词")
-        description.setObjectName("Subtitle")
-        title_box.addWidget(title)
-        title_box.addWidget(description)
-        header_layout.addLayout(title_box, 1)
+        title.setStyleSheet("font-size: 18px; font-weight: 700;")
+        header_layout.addWidget(title, 1)
         self.backup_button = QPushButton("备份数据库")
         self.backup_button.clicked.connect(self.main_window.start_database_backup)
-        self.back_button = QPushButton("返回提示词")
-        self.back_button.clicked.connect(self.main_window.show_prompt_manager)
         header_layout.addWidget(self.backup_button)
-        header_layout.addWidget(self.back_button)
         layout.addWidget(header)
 
         panel = QWidget()
         panel.setObjectName("AgentConversationCard")
         conversation_layout = QVBoxLayout(panel)
-        conversation_layout.setContentsMargins(18, 16, 18, 16)
+        conversation_layout.setContentsMargins(12, 12, 12, 12)
         conversation_layout.setSpacing(10)
         heading = QLabel("Agent 可以读取和管理本地提示词")
         heading.setObjectName("Meta")
@@ -114,6 +106,8 @@ class AgentPanel(QWidget):
         row.addWidget(self.send_button)
         conversation_layout.addLayout(row)
         layout.addWidget(panel, 1)
+        self.setMinimumWidth(300)
+        self.setMaximumWidth(460)
 
     def send_message(self) -> None:
         """Submit the current user message unless a request is already running."""

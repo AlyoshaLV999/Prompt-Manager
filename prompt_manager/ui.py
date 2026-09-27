@@ -67,6 +67,35 @@ DEFAULT_SHORTCUTS = {
     "insert_replace": "Ctrl+Alt+R",
     "insert_import": "Ctrl+Alt+I",
     "settings": "Ctrl+,",
+    "find": "Ctrl+F",
+    "replace": "Ctrl+R",
+    "expand_selection": "Ctrl+W",
+    "copy_line": "Ctrl+C",
+    "cut_line": "Ctrl+X",
+    "move_line_up": "Alt+Shift+Up",
+    "move_line_down": "Alt+Shift+Down",
+    "fold_section": "Ctrl+-",
+    "unfold_section": "Ctrl++",
+    "unfold_section_recursive": "Ctrl+Alt++",
+    "expand_all": "Ctrl+Shift++",
+    "collapse_all": "Ctrl+Shift+-",
+}
+SHORTCUT_LABELS = {
+    "insert_replace": "插入替换占位符",
+    "insert_import": "插入导入占位符",
+    "settings": "打开设置",
+    "find": "查找",
+    "replace": "查找和替换",
+    "expand_selection": "扩展选区",
+    "copy_line": "复制整行（无选区时）",
+    "cut_line": "剪切整行（无选区时）",
+    "move_line_up": "上移当前行",
+    "move_line_down": "下移当前行",
+    "fold_section": "折叠当前段落",
+    "unfold_section": "展开当前段落",
+    "unfold_section_recursive": "递归展开当前段落",
+    "expand_all": "展开全部段落",
+    "collapse_all": "折叠全部段落",
 }
 DEFAULT_ITEM_NAME_MAX_LENGTH = 10
 
@@ -385,11 +414,20 @@ class SettingsDialog(QDialog):
         except (TypeError, ValueError):
             item_name_max_length = DEFAULT_ITEM_NAME_MAX_LENGTH
         self.setWindowTitle("设置")
-        self.setMinimumWidth(460)
+        self.setMinimumSize(720, 640)
         root = QVBoxLayout(self)
-        form = QFormLayout()
-        labels = {"insert_replace": "插入替换占位符", "insert_import": "插入导入占位符", "settings": "打开设置"}
-        for key, label in labels.items():
+        body = QHBoxLayout()
+        self.settings_navigation = QListWidget()
+        self.settings_navigation.setFixedWidth(130)
+        self.settings_navigation.addItems(["快捷键", "Agent 设置"])
+        self.settings_pages = QStackedWidget()
+        body.addWidget(self.settings_navigation)
+        body.addWidget(self.settings_pages, 1)
+        root.addLayout(body, 1)
+
+        shortcuts_page = QWidget()
+        form = QFormLayout(shortcuts_page)
+        for key, label in SHORTCUT_LABELS.items():
             edit = QKeySequenceEdit(QKeySequence(shortcuts.get(key, DEFAULT_SHORTCUTS[key])))
             form.addRow(label, edit)
             self.shortcut_edits[key] = edit
@@ -399,6 +437,14 @@ class SettingsDialog(QDialog):
         self.item_name_length_edit.setSuffix(" 个字符")
         self.item_name_length_edit.setToolTip("导航栏中条目和分组名称超过此长度时显示省略号")
         form.addRow("名称显示长度", self.item_name_length_edit)
+        shortcuts_tip = QLabel("编辑器快捷键仅在编辑内容区域获得焦点时生效。")
+        shortcuts_tip.setObjectName("Hint")
+        shortcuts_tip.setWordWrap(True)
+        form.addRow(shortcuts_tip)
+        self.settings_pages.addWidget(shortcuts_page)
+
+        agent_page = QWidget()
+        agent_form = QFormLayout(agent_page)
         self.agent_provider_edit = QComboBox()
         self.agent_provider_edit.addItem("OpenAI", "openai")
         self.agent_provider_edit.addItem("Ollama", "ollama")
@@ -408,26 +454,26 @@ class SettingsDialog(QDialog):
             provider = "openai"
         provider_index = self.agent_provider_edit.findData(provider)
         self.agent_provider_edit.setCurrentIndex(max(0, provider_index))
-        form.addRow("Agent 服务商", self.agent_provider_edit)
+        agent_form.addRow("服务商", self.agent_provider_edit)
         self.agent_base_url_edit = QLineEdit(settings.get("agent_base_url", PROVIDER_DEFAULTS[provider][0]))
         self.agent_base_url_edit.setPlaceholderText("OpenAI 兼容 API 基础地址")
-        form.addRow("Agent API 地址", self.agent_base_url_edit)
+        agent_form.addRow("API 地址", self.agent_base_url_edit)
         self.agent_model_edit = QLineEdit(settings.get("agent_model", PROVIDER_DEFAULTS[provider][1]))
         self.agent_model_edit.setPlaceholderText("模型名称")
-        form.addRow("Agent 模型", self.agent_model_edit)
+        agent_form.addRow("模型", self.agent_model_edit)
         self._agent_provider = provider
         self.agent_provider_edit.currentIndexChanged.connect(self._update_agent_provider_defaults)
         self.agent_api_key_edit = QLineEdit()
         self.agent_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.agent_api_key_edit.setPlaceholderText("留空时读取 OPENAI_API_KEY 或 GEMINI_API_KEY")
-        form.addRow("API Key（本次运行）", self.agent_api_key_edit)
-        root.addLayout(form)
-        tip = QLabel("快捷键会自动保存到本地设置；编辑器折叠快捷键遵循 Ctrl + / Ctrl -。\n"
-                     "Ctrl W 扩选，Ctrl C/X 复制或剪切整行，Alt Shift ↑/↓ 交换相邻行。\n"
-                     "Gemini 使用 OpenAI 兼容接口；API Key 只保存在本次运行内，不写入本地数据库。")
+        agent_form.addRow("API Key（本次运行）", self.agent_api_key_edit)
+        tip = QLabel("API Key 只保存在本次运行内，不写入本地数据库。Gemini 使用 OpenAI 兼容接口。")
         tip.setObjectName("Hint")
         tip.setWordWrap(True)
-        root.addWidget(tip)
+        agent_form.addRow(tip)
+        self.settings_pages.addWidget(agent_page)
+        self.settings_navigation.currentRowChanged.connect(self.settings_pages.setCurrentIndex)
+        self.settings_navigation.setCurrentRow(0)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
@@ -447,6 +493,20 @@ class SettingsDialog(QDialog):
 
     def _save(self) -> None:
         values = {key: edit.keySequence().toString() for key, edit in self.shortcut_edits.items()}
+        configured: dict[str, str] = {}
+        for key, sequence in values.items():
+            normalized = QKeySequence(sequence).toString()
+            if not normalized:
+                continue
+            previous = configured.get(normalized)
+            if previous is not None:
+                QMessageBox.warning(
+                    self,
+                    "快捷键重复",
+                    f"“{SHORTCUT_LABELS[previous]}”和“{SHORTCUT_LABELS[key]}”使用了相同快捷键。",
+                )
+                return
+            configured[normalized] = key
         values["item_name_max_length"] = str(self.item_name_length_edit.value())
         values["agent_provider"] = str(self.agent_provider_edit.currentData())
         values["agent_base_url"] = self.agent_base_url_edit.text().strip()
@@ -486,8 +546,6 @@ class MainWindow(QMainWindow):
         self.resize(1260, 820)
         self.setStyleSheet(APP_STYLESHEET)
         self._build_ui()
-        self.agent_panel = AgentPanel(self)
-        self.main_pages.addWidget(self.agent_panel)
         self._backup_thread: _DatabaseBackupThread | None = None
         self._install_shortcuts()
         self.refresh_prompt_list()
@@ -514,6 +572,7 @@ class MainWindow(QMainWindow):
         use_button = QPushButton("使用提示词")
         use_button.clicked.connect(self.use_current_prompt)
         self.agent_button = QPushButton("Agent")
+        self.agent_button.setCheckable(True)
         self.agent_button.clicked.connect(self.open_agent)
         toolbar_layout.addWidget(settings_button)
         toolbar_layout.addWidget(use_button)
@@ -629,7 +688,7 @@ class MainWindow(QMainWindow):
         self.editing_splitter.setSizes([1080, 900])
         editor_layout.addWidget(self.editing_splitter, 1)
         editor_layout.addLayout(self._build_format_toolbar())
-        hint = QLabel("修改会自动保存。Ctrl W 扩选；Ctrl C/X 复制或剪切整行；Alt Shift ↑/↓ 移动行；Ctrl + / Ctrl - 折叠。")
+        hint = QLabel("修改会自动保存。编辑器快捷键可在设置中查看和修改。")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         editor_layout.addWidget(hint)
@@ -655,10 +714,11 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.autosave_label)
         editor_layout.addLayout(actions)
         columns.addWidget(editor, 1)
+        self.agent_panel = AgentPanel(self)
+        columns.addWidget(self.agent_panel)
+        self.agent_panel.setVisible(False)
         root.addLayout(columns, 1)
-        self.main_pages = QStackedWidget()
-        self.main_pages.addWidget(central)
-        self.setCentralWidget(self.main_pages)
+        self.setCentralWidget(central)
 
         self.name_edit.textChanged.connect(self._schedule_autosave)
         self.content_edit.textChanged.connect(self._on_content_changed)
@@ -714,17 +774,49 @@ class MainWindow(QMainWindow):
     def _install_shortcuts(self) -> None:
         settings = DEFAULT_SHORTCUTS | self.service.settings()
         for shortcut in self._shortcuts:
+            shortcut.setEnabled(False)
             shortcut.deleteLater()
         self._shortcuts = []
-        for key, callback in (
-            ("insert_replace", lambda: self.insert_marker("replace")),
-            ("insert_import", lambda: self.insert_marker("import")),
-            ("settings", self.open_settings),
-        ):
-            shortcut = QShortcut(QKeySequence(settings[key]), self)
-            shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        global_actions = {
+            "insert_replace": lambda: self.insert_marker("replace"),
+            "insert_import": lambda: self.insert_marker("import"),
+            "settings": self.open_settings,
+        }
+        editor_actions = {
+            "find": self.content_edit.open_find_bar,
+            "replace": self.content_edit.open_replace_bar,
+            "expand_selection": self.content_edit.expand_selection,
+            "copy_line": lambda: self._copy_or_cut_editor_line(False),
+            "cut_line": lambda: self._copy_or_cut_editor_line(True),
+            "move_line_up": lambda: self.content_edit.move_current_line(-1),
+            "move_line_down": lambda: self.content_edit.move_current_line(1),
+            "fold_section": self.content_edit.collapse_section,
+            "unfold_section": lambda: self.content_edit.expand_section(recursive=False),
+            "unfold_section_recursive": lambda: self.content_edit.expand_section(recursive=True),
+            "expand_all": self.content_edit.expand_all,
+            "collapse_all": self.content_edit.collapse_all,
+        }
+        for key, callback in (global_actions | editor_actions).items():
+            sequence_text = settings.get(key, DEFAULT_SHORTCUTS[key])
+            if not sequence_text.strip():
+                continue
+            parent = self if key in global_actions else self.content_edit
+            shortcut = QShortcut(QKeySequence(sequence_text), parent)
+            shortcut.setContext(
+                Qt.ShortcutContext.WindowShortcut
+                if key in global_actions
+                else Qt.ShortcutContext.WidgetWithChildrenShortcut
+            )
             shortcut.activated.connect(callback)
             self._shortcuts.append(shortcut)
+
+    def _copy_or_cut_editor_line(self, cut: bool) -> None:
+        """Keep normal selected-text copy behavior and edit whole lines otherwise."""
+
+        if self.content_edit.textCursor().hasSelection():
+            (self.content_edit.cut if cut else self.content_edit.copy)()
+            return
+        self.content_edit._copy_or_cut_current_line(cut)
 
     def toggle_temporary_text(self) -> None:
         """Show or hide the persistent temporary-text editor."""
@@ -1135,15 +1227,13 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("设置已保存", 2500)
 
     def open_agent(self) -> None:
-        """Open the Agent module within the application window."""
+        """Toggle the embedded Agent panel beside the editor."""
 
-        self.main_pages.setCurrentWidget(self.agent_panel)
-        self.agent_panel.input_edit.setFocus()
-
-    def show_prompt_manager(self) -> None:
-        """Return to the prompt browsing and editing module."""
-
-        self.main_pages.setCurrentIndex(0)
+        visible = self.agent_button.isChecked()
+        self.agent_panel.setVisible(visible)
+        self.agent_button.setChecked(visible)
+        if visible:
+            self.agent_panel.input_edit.setFocus()
 
     def start_database_backup(self) -> None:
         """Back up the live database without blocking the interface."""
