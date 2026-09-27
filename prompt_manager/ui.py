@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
+import logging
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QCloseEvent, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QHBoxLayout, QLabel, QKeySequenceEdit, QLineEdit, QListWidget, QListWidgetItem,
     QInputDialog, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
-    QSpinBox, QTextEdit, QToolButton, QVBoxLayout, QWidget,
+    QSpinBox, QStackedWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .editor import MarkdownEditor
 from .agent import PROVIDER_DEFAULTS
-from .agent_panel import AgentDockWidget
+from .agent_panel import AgentPanel
 from .models import Prompt
 from .service import PromptService, ValidationError
 from .storage import StorageError
@@ -21,7 +24,8 @@ from .storage import StorageError
 
 APP_STYLESHEET = """
 QMainWindow, QDialog { background: #f5f6fa; color: #1f2430; }
-QFrame#Sidebar, QFrame#EditorCard, QFrame#ToolbarCard, QFrame#FillCard, QFrame#TemporaryCard {
+QFrame#Sidebar, QFrame#EditorCard, QFrame#ToolbarCard, QFrame#FillCard, QFrame#TemporaryCard,
+QWidget#AgentConversationCard {
     background: #ffffff; border: 1px solid #e6e8ef; border-radius: 16px;
 }
 QLabel#AppTitle { font-size: 26px; font-weight: 700; color: #151923; }
@@ -71,6 +75,25 @@ ITEM_TYPE_ROLE = Qt.ItemDataRole.UserRole + 1
 ITEM_PROMPT = "prompt"
 ITEM_GROUP = "group"
 ITEM_SECTION = "section"
+logger = logging.getLogger(__name__)
+
+
+class _DatabaseBackupThread(QThread):
+    """Create an SQLite snapshot away from the GUI thread."""
+
+    completed = Signal(object, str)
+
+    def __init__(self, service: PromptService) -> None:
+        super().__init__()
+        self.service = service
+
+    def run(self) -> None:
+        try:
+            destination = self.service.backup_database()
+        except StorageError as exc:
+            self.completed.emit(None, str(exc))
+        else:
+            self.completed.emit(destination, "")
 
 
 def truncate_display_name(name: str, max_length: int) -> str:
@@ -463,9 +486,9 @@ class MainWindow(QMainWindow):
         self.resize(1260, 820)
         self.setStyleSheet(APP_STYLESHEET)
         self._build_ui()
-        self.agent_dock = AgentDockWidget(self)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.agent_dock)
-        self.agent_dock.hide()
+        self.agent_panel = AgentPanel(self)
+        self.main_pages.addWidget(self.agent_panel)
+        self._backup_thread: _DatabaseBackupThread | None = None
         self._install_shortcuts()
         self.refresh_prompt_list()
 
@@ -633,7 +656,9 @@ class MainWindow(QMainWindow):
         editor_layout.addLayout(actions)
         columns.addWidget(editor, 1)
         root.addLayout(columns, 1)
-        self.setCentralWidget(central)
+        self.main_pages = QStackedWidget()
+        self.main_pages.addWidget(central)
+        self.setCentralWidget(self.main_pages)
 
         self.name_edit.textChanged.connect(self._schedule_autosave)
         self.content_edit.textChanged.connect(self._on_content_changed)
@@ -1110,10 +1135,50 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("设置已保存", 2500)
 
     def open_agent(self) -> None:
-        """Show and focus the right-side Agent conversation panel."""
+        """Open the Agent module within the application window."""
 
-        self.agent_dock.show()
-        self.agent_dock.raise_()
+        self.main_pages.setCurrentWidget(self.agent_panel)
+        self.agent_panel.input_edit.setFocus()
+
+    def show_prompt_manager(self) -> None:
+        """Return to the prompt browsing and editing module."""
+
+        self.main_pages.setCurrentIndex(0)
+
+    def start_database_backup(self) -> None:
+        """Back up the live database without blocking the interface."""
+
+        if self._backup_thread is not None:
+            return
+        self.agent_panel.backup_button.setEnabled(False)
+        self.agent_panel.status_label.setText("正在备份数据库…")
+        self._backup_thread = _DatabaseBackupThread(self.service)
+        self._backup_thread.completed.connect(self._on_database_backup_completed)
+        self._backup_thread.finished.connect(self._on_database_backup_thread_finished)
+        self._backup_thread.start()
+
+    def _on_database_backup_completed(self, destination: object, error: str) -> None:
+        if error:
+            logger.warning("Database backup failed: %s", error)
+            message = f"数据库备份失败：{error}"
+            self.agent_panel.status_label.setText(message)
+            self.statusBar().showMessage(message, 6000)
+            return
+        if not isinstance(destination, Path):
+            logger.error("Database backup worker returned an invalid destination")
+            self.agent_panel.status_label.setText("数据库备份失败：未返回备份路径")
+            return
+        backup_path = Path(destination)
+        message = f"备份完成：{backup_path.parent.name}/{backup_path.name}"
+        self.agent_panel.status_label.setText(message)
+        self.statusBar().showMessage(f"数据库已备份到：{backup_path}", 6000)
+
+    def _on_database_backup_thread_finished(self) -> None:
+        thread = self.sender()
+        self._backup_thread = None
+        self.agent_panel.backup_button.setEnabled(True)
+        if thread is not None:
+            thread.deleteLater()
 
     def execute_agent_tool(self, name: str, arguments: dict[str, object]) -> dict[str, object]:
         """Run one allow-listed Agent action on the GUI thread.
@@ -1316,6 +1381,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         """Flush debounced edits before the repository is closed by the app."""
 
+        if self._backup_thread is not None and self._backup_thread.isRunning():
+            self._backup_thread.wait()
         self._autosave_timer.stop()
         self._temporary_autosave_timer.stop()
         self._auto_save()

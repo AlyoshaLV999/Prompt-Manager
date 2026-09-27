@@ -1,4 +1,4 @@
-"""Right-side Agent conversation panel with non-blocking provider requests."""
+"""Full-page Agent conversation module with non-blocking provider requests."""
 
 from __future__ import annotations
 
@@ -7,10 +7,9 @@ import logging
 import os
 from typing import Any
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
-    QDockWidget, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextEdit,
-    QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from .agent import AgentRequestError, request_completion
@@ -53,32 +52,58 @@ class _CompletionThread(QThread):
             self.completed.emit(result, "")
 
 
-class AgentDockWidget(QDockWidget):
-    """Provide a chat UI and bounded tool access to the parent application."""
+class AgentPanel(QWidget):
+    """Provide a full-page chat UI and bounded tool access to the application."""
 
     def __init__(self, main_window: QWidget) -> None:
-        super().__init__("Agent", main_window)
+        super().__init__(main_window)
         self.main_window = main_window
         self.messages: list[dict[str, Any]] = []
         self._thread: _CompletionThread | None = None
         self._tool_rounds = 0
-        self.setObjectName("AgentDock")
-        self.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea)
+        self.setObjectName("AgentPanel")
         self._build_ui()
 
     def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(26, 22, 26, 18)
+        layout.setSpacing(14)
+        header = QWidget()
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        title_box = QVBoxLayout()
+        title = QLabel("Agent")
+        title.setObjectName("AppTitle")
+        description = QLabel("通过对话查看和管理提示词")
+        description.setObjectName("Subtitle")
+        title_box.addWidget(title)
+        title_box.addWidget(description)
+        header_layout.addLayout(title_box, 1)
+        self.backup_button = QPushButton("备份数据库")
+        self.backup_button.clicked.connect(self.main_window.start_database_backup)
+        self.back_button = QPushButton("返回提示词")
+        self.back_button.clicked.connect(self.main_window.show_prompt_manager)
+        header_layout.addWidget(self.backup_button)
+        header_layout.addWidget(self.back_button)
+        layout.addWidget(header)
+
         panel = QWidget()
-        layout = QVBoxLayout(panel)
+        panel.setObjectName("AgentConversationCard")
+        conversation_layout = QVBoxLayout(panel)
+        conversation_layout.setContentsMargins(18, 16, 18, 16)
+        conversation_layout.setSpacing(10)
         heading = QLabel("Agent 可以读取和管理本地提示词")
+        heading.setObjectName("Meta")
         heading.setWordWrap(True)
-        layout.addWidget(heading)
+        conversation_layout.addWidget(heading)
         self.transcript = QTextEdit()
         self.transcript.setReadOnly(True)
         self.transcript.setAcceptRichText(False)
         self.transcript.setPlaceholderText("在这里描述你想对提示词执行的操作。")
-        layout.addWidget(self.transcript, 1)
+        conversation_layout.addWidget(self.transcript, 1)
         self.status_label = QLabel("就绪")
-        layout.addWidget(self.status_label)
+        self.status_label.setObjectName("Meta")
+        conversation_layout.addWidget(self.status_label)
         row = QHBoxLayout()
         self.input_edit = QLineEdit()
         self.input_edit.setPlaceholderText("发送消息…")
@@ -87,8 +112,8 @@ class AgentDockWidget(QDockWidget):
         self.send_button.clicked.connect(self.send_message)
         row.addWidget(self.input_edit, 1)
         row.addWidget(self.send_button)
-        layout.addLayout(row)
-        self.setWidget(panel)
+        conversation_layout.addLayout(row)
+        layout.addWidget(panel, 1)
 
     def send_message(self) -> None:
         """Submit the current user message unless a request is already running."""
