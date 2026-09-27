@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
+from typing import cast
 
 from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QCloseEvent, QKeySequence, QPainter, QPen, QShortcut, QTextCursor
+from PySide6.QtGui import QCloseEvent, QKeyEvent, QKeySequence, QPainter, QPen, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QHBoxLayout, QLabel, QKeySequenceEdit, QLineEdit, QListWidget, QListWidgetItem,
@@ -35,6 +37,13 @@ QLineEdit, QTextEdit, QPlainTextEdit {
     padding: 8px 10px; selection-background-color: #8b7cf6;
 }
 QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus { border: 1px solid #8b7cf6; }
+QLineEdit#InlineTitleEdit {
+    background: #ffffff;
+    border: none;
+    border-radius: 0;
+    padding: 0px 2px;
+}
+QLineEdit#InlineTitleEdit:focus { border: none; }
 QPushButton, QToolButton {
     border: none; border-radius: 9px; padding: 8px 12px;
     background: #eef0f6; color: #353b4b; font-weight: 600;
@@ -243,6 +252,10 @@ class PromptListRow(QWidget):
         self._title_label.installEventFilter(self)
 
         self._title_edit = QLineEdit()
+        # A dedicated object name lets the stylesheet drop the global
+        # rounded frame and keep only a white background while editing,
+        # so the inline editor no longer overlaps the row's text.
+        self._title_edit.setObjectName("InlineTitleEdit")
         self._title_edit.setVisible(False)
         self._title_edit.editingFinished.connect(self._commit_rename)
 
@@ -670,6 +683,11 @@ class SettingsDialog(QDialog):
 class MainWindow(QMainWindow):
     """Main window for browsing, editing, and using stored prompts."""
 
+    # Maximum interval between the two Shift presses that open the
+    # currently selected prompt.  Chosen to match the OS double-click
+    # interval so the gesture feels like a standard double click.
+    _DOUBLE_SHIFT_MAX_INTERVAL_MS = QApplication.doubleClickInterval() if QApplication.instance() else 400
+
     def __init__(self, service: PromptService) -> None:
         super().__init__()
         self.service = service
@@ -679,6 +697,9 @@ class MainWindow(QMainWindow):
         self.item_name_max_length = self._read_item_name_max_length(self.service.settings())
         self._loading_editor = False
         self._loading_temporary = False
+        # Timestamp (monotonic seconds) of the last bare Shift KeyPress used
+        # to detect a double Shift gesture.  ``0.0`` means "no pending press".
+        self._last_shift_press = 0.0
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
         self._autosave_timer.setInterval(650)
@@ -696,6 +717,11 @@ class MainWindow(QMainWindow):
         self._backup_thread: _DatabaseBackupThread | None = None
         self._install_shortcuts()
         self.refresh_prompt_list()
+        # Application-level filter is required because the double Shift
+        # gesture must fire regardless of which child widget owns focus.
+        application = QApplication.instance()
+        if application is not None:
+            application.installEventFilter(self)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -1656,9 +1682,44 @@ class MainWindow(QMainWindow):
     def _show_error(self, message: str) -> None:
         QMessageBox.critical(self, "无法完成操作", message)
 
+    def eventFilter(self, obj: object, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        """Detect a double Shift press inside this window.
+
+        The filter is installed on :class:`QApplication` so the gesture fires
+        regardless of which child widget currently owns the keyboard focus.
+        Events targeting other top-level windows (modal dialogs, popup menus)
+        are ignored.  Only the second non-auto-repeat Shift KeyPress within
+        the system double-click interval triggers the shortcut; any other key
+        resets the pending press so the gesture stays unambiguous.
+        """
+
+        if event.type() == QEvent.Type.KeyPress and isinstance(obj, QWidget) and obj.window() is self:
+            key_event = cast(QKeyEvent, event)
+            if key_event.key() == Qt.Key.Key_Shift and not key_event.isAutoRepeat():
+                now = time.monotonic()
+                interval_seconds = self._DOUBLE_SHIFT_MAX_INTERVAL_MS / 1000.0
+                if now - self._last_shift_press <= interval_seconds:
+                    self._last_shift_press = 0.0
+                    self._use_current_prompt_shortcut()
+                else:
+                    self._last_shift_press = now
+            elif key_event.key() != Qt.Key.Key_Shift:
+                self._last_shift_press = 0.0
+        return super().eventFilter(obj, event)
+
+    def _use_current_prompt_shortcut(self) -> None:
+        """Copy the prompt currently selected in the navigation list."""
+
+        if self.current_prompt_id is None:
+            return
+        self.use_prompt(self.current_prompt_id)
+
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         """Flush debounced edits before the repository is closed by the app."""
 
+        application = QApplication.instance()
+        if application is not None:
+            application.removeEventFilter(self)
         if self._backup_thread is not None and self._backup_thread.isRunning():
             self._backup_thread.wait()
         self._autosave_timer.stop()
