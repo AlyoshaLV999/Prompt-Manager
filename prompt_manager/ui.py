@@ -700,6 +700,12 @@ class MainWindow(QMainWindow):
         # Timestamp (monotonic seconds) of the last bare Shift KeyPress used
         # to detect a double Shift gesture.  ``0.0`` means "no pending press".
         self._last_shift_press = 0.0
+        # Identity of the last Shift KeyPress event we have already counted.
+        # Qt propagates unaccepted key events up the parent chain, and every
+        # propagation step goes through the application event filter again,
+        # so the same physical press is observed multiple times.  Remembering
+        # the exact event object lets us count one press exactly once.
+        self._last_shift_event: QEvent | None = None
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
         self._autosave_timer.setInterval(650)
@@ -1691,20 +1697,31 @@ class MainWindow(QMainWindow):
         are ignored.  Only the second non-auto-repeat Shift KeyPress within
         the system double-click interval triggers the shortcut; any other key
         resets the pending press so the gesture stays unambiguous.
+
+        Qt re-delivers unaccepted key events to the parent chain, invoking
+        this filter once per propagation step.  The event object identity is
+        therefore remembered so a single physical press is counted exactly
+        once, preventing both premature single-press triggers and repeated
+        ``FillPromptDialog`` popups.
         """
 
         if event.type() == QEvent.Type.KeyPress and isinstance(obj, QWidget) and obj.window() is self:
             key_event = cast(QKeyEvent, event)
             if key_event.key() == Qt.Key.Key_Shift and not key_event.isAutoRepeat():
-                now = time.monotonic()
-                interval_seconds = self._DOUBLE_SHIFT_MAX_INTERVAL_MS / 1000.0
-                if now - self._last_shift_press <= interval_seconds:
-                    self._last_shift_press = 0.0
-                    self._use_current_prompt_shortcut()
-                else:
-                    self._last_shift_press = now
+                if event is not self._last_shift_event:
+                    self._last_shift_event = event
+                    now = time.monotonic()
+                    interval_seconds = self._DOUBLE_SHIFT_MAX_INTERVAL_MS / 1000.0
+                    if now - self._last_shift_press <= interval_seconds:
+                        # Reset the pending state before invoking the action so
+                        # the modal fill dialog cannot see a stale timestamp.
+                        self._last_shift_press = 0.0
+                        self._use_current_prompt_shortcut()
+                    else:
+                        self._last_shift_press = now
             elif key_event.key() != Qt.Key.Key_Shift:
                 self._last_shift_press = 0.0
+                self._last_shift_event = None
         return super().eventFilter(obj, event)
 
     def _use_current_prompt_shortcut(self) -> None:
