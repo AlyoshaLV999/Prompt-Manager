@@ -401,6 +401,8 @@ class MarkdownEditor(QPlainTextEdit):
         """Handle folding, selection expansion, line editing, and completion."""
 
         key = event.key()
+        modifiers = event.modifiers()
+        no_modifier = modifiers == Qt.KeyboardModifier.NoModifier
 
         # QCompleter normally filters this event, but with a QPlainTextEdit it
         # can occasionally reach the editor as well.  Consume it explicitly
@@ -417,10 +419,10 @@ class MarkdownEditor(QPlainTextEdit):
                 event.accept()
                 return
 
-        if not modifiers and key in (Qt.Key.Key_QuoteDbl, Qt.Key.Key_Apostrophe):
+        if no_modifier and key in (Qt.Key.Key_QuoteDbl, Qt.Key.Key_Apostrophe):
             self.wrap_selection(event.text(), event.text())
             return
-        if not modifiers and key == Qt.Key.Key_QuoteLeft:
+        if no_modifier and key == Qt.Key.Key_QuoteLeft:
             self.wrap_selection("`", "`")
             return
         super().keyPressEvent(event)
