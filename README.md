@@ -1,172 +1,143 @@
 # Prompt Manager
 
-[简体中文](#zh-cn) | [English](#english)
+[简体中文](#简体中文) | [English](#english)
 
-<a id="zh-cn"></a>
+---
+
 ## 简体中文
 
-Prompt Manager 是一个本地优先的桌面提示词管理器，使用 Python 和 PySide6 构建，当前版本为 `2.2.0`。它把常用提示词、可复用固定预设、分组管理、占位符输入、递归导入渲染和内置 Agent 面板放在同一个桌面应用中，数据保存在本机 SQLite 数据库。
-
-本项目不依赖网络服务、Web API 或外部数据库。除 Agent 功能会连接你配置的 OpenAI 兼容服务外，所有提示词、设置和输入记忆都在本地处理。
+Prompt Manager 是一个本地运行的 Markdown 提示词管理器，提供桌面图形界面。它把常用的提示词、可复用的固定预设、分组与占位符输入集中在一个窗口里，让你可以直接编辑、复用、复制和整理自己的提示词库。所有数据保存在本机的 SQLite 数据库中，不依赖任何外部服务。
 
 ### 核心特性
 
-- **两类条目**：提示词预设（`prompt`）和固定预设（`fixed`）。固定预设可以被其他提示词通过 `=====IMPORT: 名称=====` 导入。
-- **分组、置顶与拖拽排序**：支持一级分组、分组折叠、重命名/删除分组、条目置顶，以及同一区域内拖拽排序。
-- **自动保存**：编辑名称或内容后自动保存；名称和内容不能为空。
-- **占位符与输入记忆**：使用 `=====REPLACE: 标题=====` 定义输入项，渲染时弹出表单，输入值会被记住以便下次使用。
-- **递归导入渲染**：使用 `=====IMPORT: 固定预设名=====` 展开固定预设，并检测循环导入。
-- **使用与快速复制**：无占位符时直接复制渲染结果；有占位符时填写后复制。快速复制会使用上次保存的占位符值。
-- **优化提示词**：将当前提示词渲染后，生成“无文件优化”或“有文件优化”指令并复制到剪贴板。
-- **Markdown 编辑器**：支持 Markdown 高亮、查找替换、扩展选区、复制/剪切整行、上下移动行、标题段落折叠/展开，以及固定预设导入补全。
-- **临时文本面板**：持久保存的临时记录区，内容自动保存到本地设置。
-- **可配置快捷键**：在设置中修改编辑器与全局快捷键，并设置导航栏名称显示长度。
-- **内置 Agent 面板**：连接 OpenAI 兼容接口，支持 OpenAI、Ollama、Gemini；可通过工具读取、创建、更新、删除、选择提示词，以及管理分组。
-- **文本附件上下文**：Agent 输入框支持拖拽或选择文本文件，单文件 1 MiB、总计 4 MiB，最多 4 个附件。
-- **本地数据库备份**：通过 Agent 面板一键创建 SQLite 在线备份，按日期保存到数据目录。
-- **旧数据库迁移**：首次启动时可从旧版本数据库位置迁移到新的平台数据目录。
+- **两类条目**：`提示词预设` 用于完整提示词，`固定预设` 用于可被其他提示词复用的片段。
+- **分组与置顶**：为每个类别建立一级分组，支持分组折叠、重命名、删除，条目可置顶并拖拽排序。
+- **内联重命名**：双击导航栏中的条目标题即可直接改名。
+- **Markdown 编辑器**：标题高亮、按标题层级折叠段落、查找/替换、整行复制与剪切、整行上下移动、选区逐级扩展、引号/括号/反引号包裹。
+- **占位符输入**：在提示词中使用 `=====REPLACE: 标题=====` 声明输入项，使用提示词时弹窗填写，输入值会被记忆以便下次复用。
+- **固定预设导入**：使用 `=====IMPORT: 名称=====` 引用固定预设，渲染时递归展开，并检测循环导入。
+- **导入自动补全**：在编辑器中输入导入标记时，可按名称或中文拼音首字母补全固定预设。
+- **临时文本面板**：一个持久保存的临时记录区，输入后自动写入本地数据库。
+- **内置 Agent 面板**：通过 OpenAI 兼容接口与模型对话，模型可调用受限工具直接读取和管理本机的提示词与分组。
+- **附件引用**：Agent 面板支持拖拽或选择本地文本文件，作为对话上下文发送。
+- **数据库备份**：一键创建经过完整性校验的 SQLite 快照，保存到按日期命名的子目录。
+- **可自定义快捷键**：所有编辑器与全局快捷键都可以在设置中查看和修改。
 
 ### 技术栈
 
-| 组件 | 说明 |
+| 项目 | 说明 |
 | --- | --- |
 | 语言 | Python 3.10+ |
-| GUI | PySide6 6.6+，低于 7 |
-| 存储 | SQLite（Python 标准库 `sqlite3`） |
-| Agent 传输 | Python 标准库 `urllib`，OpenAI 兼容 `/chat/completions` |
-| 打包 | setuptools + PyInstaller（`build.py`） |
-
-### 项目结构
-
-```text
-prompt_manager/
-├── __init__.py          # 包版本
-├── __main__.py          # python -m prompt_manager 入口
-├── app.py               # 命令行参数、QApplication、数据库迁移、主窗口启动
-├── agent.py             # OpenAI 兼容请求、工具定义、Ollama 模型列表
-├── agent_panel.py       # Agent 聊天面板、附件、工具调用循环
-├── editor.py            # Markdown 编辑器、查找替换、折叠、导入补全
-├── models.py            # Prompt / PromptGroup 数据模型
-├── placeholders.py      # REPLACE / IMPORT 标记解析与替换
-├── service.py           # 业务用例、校验、递归渲染、数据目录
-├── storage.py           # SQLite 仓储、迁移、备份
-└── ui.py                # 主窗口、设置、列表、对话框、Agent 工具执行
-build.py                 # PyInstaller 构建脚本
-launcher.py              # PyInstaller 入口
-pyproject.toml           # 包元数据、依赖、脚本入口
-```
-
-核心模块职责：
-
-| 模块 | 职责 |
-| --- | --- |
-| `app.py` | 解析 `--data-dir` / `--migrate-from`，创建 `QApplication`，准备数据库并启动主窗口。 |
-| `service.py` | 封装业务用例、输入校验、递归导入渲染、默认数据目录和旧数据库候选路径。 |
-| `storage.py` | SQLite 持久化、schema 初始化、旧数据库迁移、在线备份。 |
-| `placeholders.py` | 解析 `=====REPLACE: ...=====` 与 `=====IMPORT: ...=====`，并执行替换。 |
-| `editor.py` | 基于 `QPlainTextEdit` 的 Markdown 编辑器，包含高亮、查找替换、折叠和导入补全。 |
-| `ui.py` | 主窗口、设置对话框、提示词列表、填充对话框、数据库备份线程和 Agent 工具执行。 |
-| `agent.py` | OpenAI 兼容聊天请求、工具定义、Ollama `/api/tags` 模型列表获取。 |
-| `agent_panel.py` | 嵌入式 Agent 面板、附件读取、工具调用循环和 Markdown 对话记录。 |
+| GUI | PySide6（Qt for Python）6.6 ~ 6.x |
+| 存储 | SQLite（标准库 `sqlite3`，WAL 模式） |
+| 打包 | setuptools + PyInstaller |
+| 网络 | 标准库 `urllib`（Agent 的 OpenAI 兼容请求） |
 
 ### 快速开始
 
 #### 环境要求
 
 - Python 3.10 或更高版本
-- `pip`
-- 可选：本地 Ollama 服务，用于 Ollama Agent
-- 可选：PyInstaller，用于构建单文件可执行程序
+- 支持 PySide6 的桌面环境（Windows / macOS / Linux）
 
-#### 安装
+#### 安装与运行
 
 ```bash
+# 1. 克隆仓库
 git clone <repository-url>
-cd <project-directory>
+cd prompt-manager
 
+# 2. 创建并激活虚拟环境（可选但推荐）
 python -m venv .venv
-
-# Linux / macOS
-source .venv/bin/activate
-
 # Windows
 .venv\Scripts\activate
+# macOS / Linux
+source .venv/bin/activate
 
+# 3. 安装依赖
 python -m pip install -e .
-```
 
-#### 启动
-
-```bash
+# 4. 启动应用
 python -m prompt_manager
 ```
 
-安装后也可以使用脚本入口：
+安装为包后也可以直接使用命令行入口：
 
 ```bash
 prompt-manager
 ```
 
-或者从源码入口启动：
+### 构建单文件可执行程序
+
+项目提供 `build.py`，使用 PyInstaller 生成单文件窗口程序，产物位于 `dist/`：
 
 ```bash
-python launcher.py
+python -m pip install pyinstaller
+python build.py
 ```
 
-#### 命令行参数
+用户数据不会被打包进可执行文件，升级时仍会继续使用系统数据目录中的 `prompts.sqlite3`。
 
-```bash
-python -m prompt_manager --data-dir /path/to/data
-python -m prompt_manager --migrate-from /path/to/old/prompts.sqlite3
-```
+### 命令行参数
 
 | 参数 | 说明 |
 | --- | --- |
-| `--data-dir` | 覆盖持久化数据目录。数据库会写入该目录下的 `prompts.sqlite3`。 |
-| `--migrate-from` | 首次启动时从指定的旧 SQLite 数据库迁移数据。目标数据库已存在时不会执行迁移。 |
+| `--data-dir PATH` | 覆盖用于保存 SQLite 数据库的持久化目录 |
+| `--migrate-from PATH` | 首次启动时从指定的旧版数据库导入数据 |
 
-### 数据与配置
+### 数据目录
 
-#### 数据目录
+数据库文件名固定为 `prompts.sqlite3`，默认位置由平台决定：
 
-默认数据目录由 `default_data_directory()` 决定：
-
-| 平台 | 默认位置 |
+| 平台 | 路径 |
 | --- | --- |
 | Windows | `%APPDATA%\PromptManager\prompts.sqlite3` |
 | macOS | `~/Library/Application Support/PromptManager/prompts.sqlite3` |
-| Linux | `$XDG_DATA_HOME/prompt-manager/prompts.sqlite3`，未设置时使用 `~/.local/share/prompt-manager/prompts.sqlite3` |
+| Linux | `$XDG_DATA_HOME/prompt-manager/prompts.sqlite3`（默认 `~/.local/share/prompt-manager/prompts.sqlite3`） |
 
-可以通过环境变量覆盖：
+首次启动时，如果新数据库尚不存在，程序会在可执行文件目录、当前工作目录、包目录等位置查找旧版本遗留的数据库并自动迁移；原文件不会被修改。
 
-```bash
-PROMPT_MANAGER_DATA_DIR=/path/to/data
+### 配置与环境变量
+
+| 环境变量 | 用途 | 是否必填 |
+| --- | --- | --- |
+| `PROMPT_MANAGER_DATA_DIR` | 覆盖默认数据目录 | 否 |
+| `PROMPT_MANAGER_LEGACY_DATABASE` | 指定待迁移的旧数据库路径 | 否 |
+| `OPENAI_API_KEY` | 服务商为 OpenAI 且未在设置中填写 Key 时使用 | 否 |
+| `GEMINI_API_KEY` | 服务商为 Gemini 且未在设置中填写 Key 时使用 | 否 |
+
+Agent 的 API Key 只在本次运行内保留，不会写入本地数据库。Ollama 作为本地服务不需要 Key。
+
+### 使用方法
+
+#### 占位符与固定预设
+
+在提示词内容中使用两种标记：
+
+```markdown
+# 代码审查
+
+=====REPLACE: 编程语言=====
+
+请审查以下 ====REPLACE: 编程语言===== 代码。
+
+=====IMPORT: 代码质量要求=====
 ```
 
-#### 旧数据库迁移
+- `=====REPLACE: 标题=====`：使用提示词时弹出填写窗口，输入内容按标题替换标记，并记忆到下一次。
+- `=====IMPORT: 名称=====`：渲染时按名称查找 `固定预设` 类别中的条目并递归展开；检测到循环导入时会输出 `[循环导入: 名称]` 提示。
 
-首次启动且目标数据库不存在时，本项目会尝试从旧版本位置迁移数据库。候选位置包括：
+编辑器工具栏和“杂项”菜单可以插入这两种标记，输入导入标记时还会触发固定预设名称补全。
 
-- `--migrate-from` 指定的路径
-- `PROMPT_MANAGER_LEGACY_DATABASE` 环境变量
-- 可执行文件所在目录
-- 当前工作目录
-- 包根目录
-- PyInstaller 解压目录
-- 上述目录下的 `data/` 子目录
+#### 使用提示词
 
-迁移使用 SQLite 在线备份 API，并在完成后执行完整性检查。源数据库不会被修改。
+- 点击导航栏条目右侧的复制按钮，或在列表中双击 Shift，即可打开使用窗口。
+- 没有占位符的提示词会直接渲染并复制到剪贴板；有占位符时会先弹出填写窗口。
+- “优化提示词”菜单会先渲染当前提示词，再拼接优化指令复制到剪贴板，可区分“无文件优化”和“有文件优化”。
 
-#### Agent 配置
+#### Agent 面板
 
-Agent 设置保存在本地数据库中，但 API Key 只保留在本次运行内，不写入数据库。也可以在启动前设置环境变量：
-
-```bash
-OPENAI_API_KEY=your_key_here
-GEMINI_API_KEY=your_key_here
-```
-
-默认服务商配置：
+点击左下角的 `Agent` 按钮打开对话面板，在“设置 → Agent 设置”中配置服务商：
 
 | 服务商 | 默认 API 地址 | 默认模型 |
 | --- | --- | --- |
@@ -174,303 +145,203 @@ GEMINI_API_KEY=your_key_here
 | Ollama | `http://localhost:11434/v1` | `qwen2.5:7b` |
 | Gemini | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-2.0-flash` |
 
-Ollama 的模型列表通过本机 `/api/tags` 获取，需要本地 Ollama 服务已启动。OpenAI 和 Gemini 使用 OpenAI 兼容接口。
+选择 Ollama 时，展开模型下拉框会通过本机 `/api/tags` 获取已安装的模型列表。Agent 可以调用的工具包括：
 
-### 使用方法
+- 列出、读取、新建、修改、删除、选中提示词
+- 列出、新建分组
+- 将提示词加入分组、移出分组
 
-#### 提示词与固定预设
+删除操作只有在对话中明确要求时才会被执行。Agent 面板还支持拖拽或选择本地文本文件作为附件，单个文件上限 1 MiB，附件总量上限 4 MiB。
 
-顶部类别按钮用于切换：
+#### 默认快捷键
 
-- **提示词预设**：普通提示词，可使用占位符和导入固定预设。
-- **固定预设**：可复用的片段，通常被其他提示词通过 `=====IMPORT: 名称=====` 导入。
+| 功能 | 默认快捷键 |
+| --- | --- |
+| 插入替换占位符 | `Ctrl+Alt+R` |
+| 插入导入占位符 | `Ctrl+Alt+I` |
+| 打开设置 | `Ctrl+,` |
+| 查找 | `Ctrl+F` |
+| 查找和替换 | `Ctrl+R` |
+| 扩展选区 | `Ctrl+W` |
+| 复制整行（无选区时） | `Ctrl+C` |
+| 剪切整行（无选区时） | `Ctrl+X` |
+| 上移当前行 | `Alt+Shift+Up` |
+| 下移当前行 | `Alt+Shift+Down` |
+| 折叠当前段落 | `Ctrl+-` |
+| 展开当前段落 | `Ctrl++` |
+| 递归展开当前段落 | `Ctrl+Alt++` |
+| 展开全部段落 | `Ctrl+Shift++` |
+| 折叠全部段落 | `Ctrl+Shift+-` |
 
-编辑名称或内容后会自动保存。名称和内容都不能为空。
+编辑器快捷键仅在内容编辑区获得焦点时生效，所有快捷键都可以在设置中重新绑定。
 
-#### 占位符语法
+#### 数据备份
 
-在提示词内容中使用：
+Agent 面板顶部的“备份数据库”按钮会在后台创建快照，保存到数据目录下以日期命名的子目录中，例如 `25-01-01/prompts.sqlite3`。同一天的重复备份会原子替换当天已有的快照。
 
-```markdown
-=====REPLACE: 主题=====
-=====IMPORT: 代码质量要求=====
-```
-
-- `=====REPLACE: 标题=====` 会在使用提示词时生成输入框。
-- `=====IMPORT: 固定预设名=====` 会递归展开同名固定预设，并检测循环导入。
-- 输入过的替换值会按提示词记忆，快速复制时可直接复用。
-
-#### 分组、置顶与排序
-
-- 点击“新建分组”创建当前类别的一级分组。
-- 分组默认折叠，可展开、重命名或删除。删除分组后条目会保留并移动到未分组区域。
-- 条目行提供置顶和分组菜单。
-- 可以将条目拖拽到同类别分组，或在同一分组/置顶区域内调整顺序。
-
-#### Markdown 编辑器
-
-编辑器支持：
-
-- Markdown 高亮
-- 查找与替换
-- 扩展选区
-- 复制/剪切整行
-- 上移/下移当前行
-- 按标题折叠/展开段落
-- 固定预设导入补全，支持中文首字母筛选
-
-常用快捷键可以在“设置”中查看和修改。
-
-#### Agent 面板
-
-点击主界面右上角“Agent”按钮打开嵌入式面板。Agent 可以：
-
-- 列出、读取、创建、更新、删除、选择提示词
-- 列出、创建分组
-- 将提示词加入或移出分组
-- 在回复中引用你附加的文本文件
-
-可用工具包括：
-
-`list_prompts`、`read_prompt`、`create_prompt`、`update_prompt`、`delete_prompt`、`select_prompt`、`list_groups`、`create_group`、`set_prompt_group`、`clear_prompt_group`。
-
-删除提示词只会在你明确要求删除时执行。附件支持以下文本扩展名：
-
-`.md`、`.markdown`、`.py`、`.txt`、`.yaml`、`.yml`、`.json`、`.html`、`.htm`、`.css`、`.js`、`.ts`、`.toml`、`.ini`、`.csv`、`.xml`、`.sql`、`.sh`
-
-限制：
-
-- 单个附件最大 1 MiB
-- 附件总大小最大 4 MiB
-- 最多 4 个附件
-- 附件必须为 UTF-8 文本
-
-#### 数据库备份
-
-在 Agent 面板中点击“备份数据库”。备份会写入数据目录下的日期文件夹：
+### 项目结构
 
 ```text
-<data-dir>/<YY-MM-DD>/prompts.sqlite3
+prompt-manager/
+├── prompt_manager/
+│   ├── __init__.py           # 包版本
+│   ├── __main__.py           # python -m prompt_manager 入口
+│   ├── app.py                # 应用入口、命令行参数、数据库初始化
+│   ├── ui.py                 # 主窗口、导航列表、分组管理、设置对话框、Agent 工具执行
+│   ├── editor.py             # Markdown 编辑器：高亮、折叠、查找替换、导入补全
+│   ├── agent.py              # OpenAI 兼容请求与受限工具定义
+│   ├── agent_panel.py        # 内嵌 Agent 对话面板与附件处理
+│   ├── service.py            # 业务用例：校验、渲染、分组、备份
+│   ├── storage.py            # SQLite 仓储、结构迁移、旧库导入
+│   ├── models.py             # Prompt / PromptGroup 数据模型
+│   └── placeholders.py       # 占位符与导入标记的解析与渲染
+├── launcher.py               # PyInstaller 打包入口
+├── build.py                  # 单文件可执行程序构建脚本
+└── pyproject.toml            # 项目元数据与依赖声明
 ```
 
-同一天重复备份会替换当天快照。备份使用 SQLite 在线备份 API，并执行完整性检查。
+### License
 
-### 构建桌面可执行文件
+本项目基于 MIT License 发布。
 
-安装 PyInstaller 后运行：
+---
+
+## English
+
+[简体中文](#简体中文) | [English](#english)
+
+Prompt Manager is a local Markdown prompt manager with a desktop GUI. It keeps your prompts, reusable fixed presets, groups, and placeholder inputs in one window so you can edit, reuse, copy, and organize your own prompt library. Everything is stored in a local SQLite database and no external service is required.
+
+### Features
+
+- **Two item kinds**: `prompt` for complete prompts, `fixed` for reusable fragments referenced by other prompts.
+- **Groups and pinning**: create first-level groups per kind, collapse, rename, or delete them, pin items, and reorder by drag and drop.
+- **Inline renaming**: double-click a title in the navigation list to rename it in place.
+- **Markdown editor**: heading highlighting, section folding by heading level, find and replace, whole-line copy and cut, line moving, selection expansion, and quote/bracket/backtick wrapping.
+- **Placeholder inputs**: declare inputs with `=====REPLACE: title=====`; values are collected in a dialog and remembered for next time.
+- **Fixed preset imports**: reference a fixed preset with `=====IMPORT: name=====`; imports are expanded recursively with cycle detection.
+- **Import completion**: typing an import marker completes fixed preset names by name or by Chinese pinyin initials.
+- **Temporary text panel**: a persistent scratch area that autosaves into the local database.
+- **Built-in Agent panel**: chat with an OpenAI-compatible model that can call a bounded tool set to read and manage local prompts and groups.
+- **File attachments**: drag or pick local text files in the Agent panel to send them as conversation context.
+- **Database backup**: create an integrity-checked SQLite snapshot in a date-named subdirectory.
+- **Configurable shortcuts**: every global and editor shortcut can be viewed and rebound in settings.
+
+### Tech Stack
+
+| Item | Description |
+| --- | --- |
+| Language | Python 3.10+ |
+| GUI | PySide6 (Qt for Python) 6.6 – 6.x |
+| Storage | SQLite (standard library `sqlite3`, WAL mode) |
+| Packaging | setuptools + PyInstaller |
+| Networking | Standard library `urllib` for OpenAI-compatible Agent requests |
+
+### Quick Start
+
+#### Prerequisites
+
+- Python 3.10 or newer
+- A desktop environment supported by PySide6 (Windows / macOS / Linux)
+
+#### Install and Run
+
+```bash
+# 1. Clone the repository
+git clone <repository-url>
+cd prompt-manager
+
+# 2. Create and activate a virtual environment (optional but recommended)
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# macOS / Linux
+source .venv/bin/activate
+
+# 3. Install dependencies
+python -m pip install -e .
+
+# 4. Start the application
+python -m prompt_manager
+```
+
+Once installed as a package, the console entry point is also available:
+
+```bash
+prompt-manager
+```
+
+### Building a Single-File Executable
+
+`build.py` wraps PyInstaller to produce a single-file windowed executable in `dist/`:
 
 ```bash
 python -m pip install pyinstaller
 python build.py
 ```
 
-构建脚本会调用 PyInstaller，生成单文件窗口程序：
+User data is never bundled into the executable; upgrades keep using `prompts.sqlite3` in the platform data directory.
 
-```text
-dist/PromptManager
-```
-
-Windows 上输出为 `dist/PromptManager.exe`。请在目标平台上执行构建，以生成对应平台的可执行文件。用户数据库不会打包进可执行文件，升级程序后会继续使用系统数据目录中的 `prompts.sqlite3`。
-
-### 本地开发
-
-以可编辑模式安装：
-
-```bash
-python -m pip install -e .
-python -m prompt_manager
-```
-
-修改代码后直接重新启动应用即可。Agent 请求和数据库备份都通过 `QThread` 在后台执行，避免阻塞 GUI。
-
-### 常见问题
-
-**数据存储在哪里？**  
-默认在平台数据目录中的 `prompts.sqlite3`。可以用 `--data-dir` 或 `PROMPT_MANAGER_DATA_DIR` 覆盖。
-
-**Agent 的 API Key 会保存吗？**  
-不会写入数据库。它只保留在本次运行内，也可以使用 `OPENAI_API_KEY` 或 `GEMINI_API_KEY` 环境变量。
-
-**Ollama 模型列表为空怎么办？**  
-确认本地 Ollama 服务已启动，并且 API 地址指向 Ollama 根地址或 `/v1` 地址。本项目会访问 `/api/tags` 获取模型列表。
-
-**旧数据库如何迁移？**  
-首次启动时使用 `--migrate-from` 指定旧数据库，或设置 `PROMPT_MANAGER_LEGACY_DATABASE`。迁移只在目标数据库不存在时执行。
-
-**备份文件在哪里？**  
-在数据目录下的 `<YY-MM-DD>/prompts.sqlite3`。
-
-### License
-
-MIT License。
-
----
-
-<a id="english"></a>
-## English
-
-Prompt Manager is a local-first desktop prompt manager built with Python and PySide6, currently at version `2.2.0`. It keeps reusable prompts, fixed presets, groups, placeholder inputs, recursive imports, and an embedded Agent panel in one desktop application, with data stored in a local SQLite database.
-
-This project does not depend on network services, Web APIs, or external databases. Apart from the Agent feature, which connects to your configured OpenAI-compatible provider, all prompts, settings, and remembered inputs are handled locally.
-
-### Features
-
-- **Two entry kinds**: prompt presets (`prompt`) and fixed presets (`fixed`). Fixed presets can be imported by other prompts with `=====IMPORT: name=====`.
-- **Groups, pinning, and drag-and-drop ordering**: first-level groups, collapsible groups, rename/delete groups, pinned entries, and drag ordering within the same section.
-- **Autosave**: name and content changes are saved automatically. Both name and content are required.
-- **Placeholders and remembered inputs**: define inputs with `=====REPLACE: title=====`. A form is shown when rendering, and entered values are remembered for next time.
-- **Recursive import rendering**: `=====IMPORT: fixed preset name=====` expands fixed presets and detects circular imports.
-- **Use and quick copy**: prompts without placeholders are rendered and copied directly; prompts with placeholders open a fill dialog. Quick copy reuses the last saved placeholder values.
-- **Prompt optimization**: render the current prompt, then copy a “no-file optimization” or “with-file optimization” instruction to the clipboard.
-- **Markdown editor**: Markdown highlighting, find and replace, selection expansion, copy/cut current line, move line up/down, heading section folding, and fixed-preset import completion.
-- **Temporary text panel**: a persistent scratchpad saved automatically to local settings.
-- **Configurable shortcuts**: edit global and editor shortcuts in Settings, and configure the navigation name display length.
-- **Embedded Agent panel**: connect to OpenAI-compatible APIs, including OpenAI, Ollama, and Gemini. The Agent can read, create, update, delete, and select prompts, and manage groups.
-- **Text attachment context**: drag or choose text files in the Agent input. Each file is limited to 1 MiB, total attachments to 4 MiB, and up to 4 files.
-- **Local database backup**: create a verified SQLite online backup from the Agent panel, stored by date in the data directory.
-- **Legacy database migration**: migrate an older database into the new platform data directory on first launch.
-
-### Tech Stack
-
-| Component | Description |
-| --- | --- |
-| Language | Python 3.10+ |
-| GUI | PySide6 6.6+ and below 7 |
-| Storage | SQLite via the Python standard library `sqlite3` |
-| Agent transport | Python standard library `urllib`, OpenAI-compatible `/chat/completions` |
-| Packaging | setuptools + PyInstaller (`build.py`) |
-
-### Project Structure
-
-```text
-prompt_manager/
-├── __init__.py          # Package version
-├── __main__.py          # python -m prompt_manager entry point
-├── app.py               # CLI args, QApplication, database migration, main window startup
-├── agent.py             # OpenAI-compatible requests, tool definitions, Ollama model list
-├── agent_panel.py       # Agent chat panel, attachments, tool loop
-├── editor.py            # Markdown editor, find/replace, folding, import completion
-├── models.py            # Prompt / PromptGroup models
-├── placeholders.py      # REPLACE / IMPORT marker parsing and replacement
-├── service.py           # Use cases, validation, recursive rendering, data directory
-├── storage.py           # SQLite repository, migration, backup
-└── ui.py                # Main window, settings, lists, dialogs, Agent tool execution
-build.py                 # PyInstaller build script
-launcher.py              # PyInstaller entry point
-pyproject.toml           # Package metadata, dependencies, script entry
-```
-
-Key module responsibilities:
-
-| Module | Responsibility |
-| --- | --- |
-| `app.py` | Parses `--data-dir` / `--migrate-from`, creates `QApplication`, prepares the database, and starts the main window. |
-| `service.py` | Business use cases, input validation, recursive import rendering, default data directory, and legacy database candidates. |
-| `storage.py` | SQLite persistence, schema initialization, legacy migration, and online backup. |
-| `placeholders.py` | Parses `=====REPLACE: ...=====` and `=====IMPORT: ...=====`, then performs replacement. |
-| `editor.py` | `QPlainTextEdit`-based Markdown editor with highlighting, find/replace, folding, and import completion. |
-| `ui.py` | Main window, settings dialog, prompt lists, fill dialog, backup thread, and Agent tool execution. |
-| `agent.py` | OpenAI-compatible chat requests, tool definitions, and Ollama `/api/tags` model fetching. |
-| `agent_panel.py` | Embedded Agent panel, attachment reading, tool-call loop, and Markdown transcript. |
-
-### Getting Started
-
-#### Prerequisites
-
-- Python 3.10 or newer
-- `pip`
-- Optional: a local Ollama server for the Ollama Agent
-- Optional: PyInstaller for building a single-file executable
-
-#### Installation
-
-```bash
-git clone <repository-url>
-cd <project-directory>
-
-python -m venv .venv
-
-# Linux / macOS
-source .venv/bin/activate
-
-# Windows
-.venv\Scripts\activate
-
-python -m pip install -e .
-```
-
-#### Start
-
-```bash
-python -m prompt_manager
-```
-
-After installation, the script entry point is also available:
-
-```bash
-prompt-manager
-```
-
-Or start from the source launcher:
-
-```bash
-python launcher.py
-```
-
-#### Command-line Options
-
-```bash
-python -m prompt_manager --data-dir /path/to/data
-python -m prompt_manager --migrate-from /path/to/old/prompts.sqlite3
-```
+### Command-Line Options
 
 | Option | Description |
 | --- | --- |
-| `--data-dir` | Override the persistent data directory. The database is written to `prompts.sqlite3` inside it. |
-| `--migrate-from` | Import an existing legacy SQLite database on first launch. Migration is skipped if the destination database already exists. |
+| `--data-dir PATH` | Override the persistent directory used for the SQLite database |
+| `--migrate-from PATH` | Import an existing legacy database on first launch |
 
-### Data and Configuration
+### Data Directory
 
-#### Data Directory
+The database file is always named `prompts.sqlite3` and defaults to:
 
-The default data directory is determined by `default_data_directory()`:
-
-| Platform | Default location |
+| Platform | Path |
 | --- | --- |
 | Windows | `%APPDATA%\PromptManager\prompts.sqlite3` |
 | macOS | `~/Library/Application Support/PromptManager/prompts.sqlite3` |
-| Linux | `$XDG_DATA_HOME/prompt-manager/prompts.sqlite3`, or `~/.local/share/prompt-manager/prompts.sqlite3` when unset |
+| Linux | `$XDG_DATA_HOME/prompt-manager/prompts.sqlite3` (default `~/.local/share/prompt-manager/prompts.sqlite3`) |
 
-Override it with:
+On first launch, if the new database does not exist yet, the application looks for databases left behind by older releases next to the executable, in the working directory, and in the package directory, then migrates the first match. The original file is left untouched.
 
-```bash
-PROMPT_MANAGER_DATA_DIR=/path/to/data
+### Configuration and Environment Variables
+
+| Variable | Purpose | Required |
+| --- | --- | --- |
+| `PROMPT_MANAGER_DATA_DIR` | Override the default data directory | No |
+| `PROMPT_MANAGER_LEGACY_DATABASE` | Point at a legacy database to migrate | No |
+| `OPENAI_API_KEY` | Used when the provider is OpenAI and no key is entered in settings | No |
+| `GEMINI_API_KEY` | Used when the provider is Gemini and no key is entered in settings | No |
+
+The Agent API key is kept for the current run only and is never written to the local database. Ollama runs locally and needs no key.
+
+### Usage
+
+#### Placeholders and Fixed Presets
+
+Use two marker forms inside prompt content:
+
+```markdown
+# Code Review
+
+=====REPLACE: language=====
+
+Please review the following =====REPLACE: language===== code.
+
+=====IMPORT: code quality rules=====
 ```
 
-#### Legacy Database Migration
+- `=====REPLACE: title=====` opens a fill dialog when the prompt is used; the value replaces the marker and is remembered.
+- `=====IMPORT: name=====` looks up a `fixed` preset by name and expands it recursively. Cyclic imports render as `[循环导入: name]`.
 
-On first launch, when the destination database does not exist, the project tries to migrate from legacy locations. Candidates include:
+The editor toolbar and the “杂项” menu insert both marker types, and typing an import marker triggers fixed preset completion.
 
-- The path passed to `--migrate-from`
-- The `PROMPT_MANAGER_LEGACY_DATABASE` environment variable
-- The executable directory
-- The current working directory
-- The package root
-- The PyInstaller extraction directory
-- `data/` subdirectories under the above locations
+#### Using a Prompt
 
-Migration uses SQLite’s online backup API and runs an integrity check after copying. The source database is not modified.
+- Click the copy button on a list row, or press Shift twice in quick succession, to open the use dialog.
+- Prompts without placeholders are rendered and copied directly; prompts with placeholders open the fill dialog first.
+- The optimize menu renders the current prompt first, then prepends an optimization instruction before copying, with separate “no file” and “with file” variants.
 
-#### Agent Configuration
+#### Agent Panel
 
-Agent settings are stored in the local database, but the API key is kept only for the current run and is not written to the database. You can also provide it through environment variables:
-
-```bash
-OPENAI_API_KEY=your_key_here
-GEMINI_API_KEY=your_key_here
-```
-
-Default provider settings:
+Open the conversation panel with the `Agent` button at the bottom left, then configure a provider under Settings → Agent 设置:
 
 | Provider | Default API base URL | Default model |
 | --- | --- | --- |
@@ -478,132 +349,61 @@ Default provider settings:
 | Ollama | `http://localhost:11434/v1` | `qwen2.5:7b` |
 | Gemini | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-2.0-flash` |
 
-Ollama model discovery uses the local `/api/tags` endpoint, so the local Ollama server must be running. OpenAI and Gemini use their OpenAI-compatible endpoints.
-
-### Usage
-
-#### Prompts and Fixed Presets
-
-Use the category buttons at the top to switch between:
-
-- **Prompt presets**: regular prompts that can use placeholders and import fixed presets.
-- **Fixed presets**: reusable fragments usually imported by other prompts with `=====IMPORT: name=====`.
-
-Name and content changes are saved automatically. Both fields are required.
-
-#### Placeholder Syntax
-
-Use the following markers inside prompt content:
-
-```markdown
-=====REPLACE: topic=====
-=====IMPORT: code quality requirements=====
-```
-
-- `=====REPLACE: title=====` creates an input field when the prompt is used.
-- `=====IMPORT: fixed preset name=====` recursively expands the fixed preset and detects circular imports.
-- Entered replacement values are remembered per prompt and can be reused by quick copy.
-
-#### Groups, Pinning, and Ordering
-
-- Click “New Group” to create a first-level group for the current category.
-- Groups start collapsed. You can expand, rename, or delete them. Deleting a group keeps its prompts and moves them to the ungrouped section.
-- Each prompt row provides pinning and group menus.
-- Drag prompts into groups of the same kind, or reorder prompts within the same group or pinned section.
-
-#### Markdown Editor
-
-The editor supports:
-
-- Markdown highlighting
-- Find and replace
-- Selection expansion
-- Copy/cut current line
-- Move current line up/down
-- Fold/unfold heading sections
-- Fixed-preset import completion, including Chinese initial filtering
-
-Common shortcuts can be viewed and changed in Settings.
-
-#### Agent Panel
-
-Click “Agent” in the top-right corner to open the embedded panel. The Agent can:
+With Ollama selected, opening the model dropdown fetches installed models from the local `/api/tags` endpoint. Available Agent tools:
 
 - List, read, create, update, delete, and select prompts
 - List and create groups
-- Assign prompts to groups or remove them from groups
-- Reference text files you attach in its replies
+- Assign a prompt to a group, or clear its group
 
-Available tools:
+Deletion only happens when the conversation explicitly asks for it. The Agent panel also accepts local text files by drag and drop or file picker, limited to 1 MiB per file and 4 MiB in total.
 
-`list_prompts`, `read_prompt`, `create_prompt`, `update_prompt`, `delete_prompt`, `select_prompt`, `list_groups`, `create_group`, `set_prompt_group`, `clear_prompt_group`.
+#### Default Shortcuts
 
-Prompts are deleted only when you explicitly ask for deletion. Supported attachment extensions are:
+| Action | Default shortcut |
+| --- | --- |
+| Insert replace placeholder | `Ctrl+Alt+R` |
+| Insert import placeholder | `Ctrl+Alt+I` |
+| Open settings | `Ctrl+,` |
+| Find | `Ctrl+F` |
+| Find and replace | `Ctrl+R` |
+| Expand selection | `Ctrl+W` |
+| Copy line (no selection) | `Ctrl+C` |
+| Cut line (no selection) | `Ctrl+X` |
+| Move line up | `Alt+Shift+Up` |
+| Move line down | `Alt+Shift+Down` |
+| Fold current section | `Ctrl+-` |
+| Unfold current section | `Ctrl++` |
+| Unfold current section recursively | `Ctrl+Alt++` |
+| Expand all sections | `Ctrl+Shift++` |
+| Collapse all sections | `Ctrl+Shift+-` |
 
-`.md`, `.markdown`, `.py`, `.txt`, `.yaml`, `.yml`, `.json`, `.html`, `.htm`, `.css`, `.js`, `.ts`, `.toml`, `.ini`, `.csv`, `.xml`, `.sql`, `.sh`
-
-Limits:
-
-- Single attachment: 1 MiB
-- Total attachments: 4 MiB
-- Maximum 4 attachments
-- Attachments must be UTF-8 text files
+Editor shortcuts only fire while the content editor has focus, and every shortcut can be rebound in settings.
 
 #### Database Backup
 
-Click “Backup Database” in the Agent panel. Backups are written to a date folder under the data directory:
+The “备份数据库” button at the top of the Agent panel creates a snapshot in the background under a date-named subdirectory of the data directory, for example `25-01-01/prompts.sqlite3`. Repeated backups on the same day atomically replace that day's snapshot.
+
+### Project Structure
 
 ```text
-<data-dir>/<YY-MM-DD>/prompts.sqlite3
+prompt-manager/
+├── prompt_manager/
+│   ├── __init__.py           # Package version
+│   ├── __main__.py           # python -m prompt_manager entry point
+│   ├── app.py                # Application entry, CLI options, database setup
+│   ├── ui.py                 # Main window, navigation list, groups, settings, Agent tool execution
+│   ├── editor.py             # Markdown editor: highlighting, folding, find/replace, import completion
+│   ├── agent.py              # OpenAI-compatible requests and bounded tool definitions
+│   ├── agent_panel.py        # Embedded Agent conversation panel and attachments
+│   ├── service.py            # Use cases: validation, rendering, grouping, backup
+│   ├── storage.py            # SQLite repository, schema migration, legacy import
+│   ├── models.py             # Prompt / PromptGroup data models
+│   └── placeholders.py       # Placeholder and import marker parsing and rendering
+├── launcher.py               # PyInstaller entry point
+├── build.py                  # Single-file executable build script
+└── pyproject.toml            # Project metadata and dependencies
 ```
-
-Running another backup on the same day replaces that day’s snapshot. The backup uses SQLite’s online backup API and performs an integrity check.
-
-### Build a Desktop Executable
-
-Install PyInstaller and run:
-
-```bash
-python -m pip install pyinstaller
-python build.py
-```
-
-The build script invokes PyInstaller and produces a single-file windowed executable:
-
-```text
-dist/PromptManager
-```
-
-On Windows, the output is `dist/PromptManager.exe`. Run the build on the target platform to produce an executable for that platform. User data is not bundled into the executable; after upgrading, the application continues to use `prompts.sqlite3` in the system data directory.
-
-### Local Development
-
-Install in editable mode:
-
-```bash
-python -m pip install -e .
-python -m prompt_manager
-```
-
-Restart the application after changing code. Agent requests and database backups run through `QThread` so the GUI is not blocked.
-
-### FAQ
-
-**Where is data stored?**  
-By default, in `prompts.sqlite3` under the platform data directory. Use `--data-dir` or `PROMPT_MANAGER_DATA_DIR` to override it.
-
-**Is the Agent API key saved?**  
-No. It is kept only for the current run and is not written to the database. You can also use the `OPENAI_API_KEY` or `GEMINI_API_KEY` environment variables.
-
-**Why is the Ollama model list empty?**  
-Make sure the local Ollama server is running and the API base URL points to the Ollama root or `/v1` address. This project fetches the model list from `/api/tags`.
-
-**How do I migrate an old database?**  
-On first launch, pass `--migrate-from` or set `PROMPT_MANAGER_LEGACY_DATABASE`. Migration only runs when the destination database does not exist.
-
-**Where are backup files?**  
-Under the data directory in `<YY-MM-DD>/prompts.sqlite3`.
 
 ### License
 
-MIT License.
+This project is released under the MIT License.
