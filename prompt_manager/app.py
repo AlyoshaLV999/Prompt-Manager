@@ -9,6 +9,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from .icon import create_app_icon
 from .service import PromptService, default_data_directory, legacy_database_candidates
 from .storage import PromptRepository, StorageError, migrate_legacy_database
 from .ui import MainWindow
@@ -40,6 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     application = QApplication([sys.argv[0]])
     application.setApplicationName("Prompt Manager")
     application.setOrganizationName("Prompt Manager")
+    application.setWindowIcon(create_app_icon())
     try:
         migrated_from = migrate_legacy_database(
             database_path,
