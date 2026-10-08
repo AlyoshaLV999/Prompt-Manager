@@ -195,6 +195,9 @@ class PromptListWidget(QListWidget):
         self.setDropIndicatorShown(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        # Drop recorded by :meth:`dropEvent` and emitted by :meth:`startDrag`
+        # once the drag has finished; see :meth:`startDrag` for the reason.
+        self._pending_drop: tuple[str, int, int] | None = None
 
     def dropEvent(self, event) -> None:  # noqa: N802 - Qt override
         """Translate a drop into group assignment or same-bucket reordering."""
@@ -207,16 +210,40 @@ class PromptListWidget(QListWidget):
         if source.data(ITEM_TYPE_ROLE) != ITEM_PROMPT:
             event.ignore()
             return
-        source_id = int(source.data(PROMPT_ID_ROLE))
         target_type = target.data(ITEM_TYPE_ROLE)
-        if target_type == ITEM_GROUP:
-            self.prompt_dropped_on_group.emit(source_id, int(target.data(PROMPT_ID_ROLE)))
-        elif target_type == ITEM_PROMPT:
-            self.prompt_dropped.emit(source_id, int(target.data(PROMPT_ID_ROLE)))
-        else:
+        if target_type not in (ITEM_GROUP, ITEM_PROMPT):
             event.ignore()
             return
+        self._pending_drop = (
+            target_type,
+            int(source.data(PROMPT_ID_ROLE)),
+            int(target.data(PROMPT_ID_ROLE)),
+        )
         event.acceptProposedAction()
+
+    def startDrag(self, supported_actions: Qt.DropActions) -> None:  # noqa: N802 - Qt override
+        """Emit the recorded drop after the drag has fully unwound.
+
+        ``QAbstractItemView`` deletes the dragged rows from its model once a drop
+        reports a move, and it does so *after* ``dropEvent`` returns.  Rebuilding
+        the list from the database inside ``dropEvent`` therefore threw away the
+        row that the rebuild had just moved into its group, so the entry only
+        reappeared when something rebuilt the list again — which is why a group
+        had to be collapsed and expanded before the moved entry showed up.
+        Emitting here keeps that rebuild as the last change to the list, because
+        the slots rebuild it from the database after Qt is done with the drop.
+        """
+
+        self._pending_drop = None
+        super().startDrag(supported_actions)
+        pending_drop, self._pending_drop = self._pending_drop, None
+        if pending_drop is None:
+            return
+        target_type, source_id, target_id = pending_drop
+        if target_type == ITEM_GROUP:
+            self.prompt_dropped_on_group.emit(source_id, target_id)
+        else:
+            self.prompt_dropped.emit(source_id, target_id)
 
 
 class PromptListRow(QWidget):

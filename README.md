@@ -179,6 +179,14 @@ Agent 的 API Key 只在本次运行内保留，不会写入本地数据库。Ol
 
 Agent 面板顶部的“备份数据库”按钮会在后台创建快照，保存到数据目录下以日期命名的子目录中，例如 `25-01-01/prompts.sqlite3`。同一天的重复备份会原子替换当天已有的快照。
 
+### 运行测试
+
+```bash
+python -m unittest discover -s tests -t .
+```
+
+测试使用 Qt 的离屏（offscreen）平台运行，不会弹出窗口，覆盖导航列表的拖拽分组与拖拽排序行为。
+
 ### 项目结构
 
 ```text
@@ -195,6 +203,7 @@ prompt-manager/
 │   ├── storage.py            # SQLite 仓储、结构迁移、旧库导入
 │   ├── models.py             # Prompt / PromptGroup 数据模型
 │   └── placeholders.py       # 占位符与导入标记的解析与渲染
+├── tests/                    # 回归测试：导航列表拖拽分组与排序（离屏运行）
 ├── launcher.py               # PyInstaller 打包入口
 ├── build.py                  # 单文件可执行程序构建脚本
 └── pyproject.toml            # 项目元数据与依赖声明
@@ -383,6 +392,14 @@ Editor shortcuts only fire while the content editor has focus, and every shortcu
 
 The “备份数据库” button at the top of the Agent panel creates a snapshot in the background under a date-named subdirectory of the data directory, for example `25-01-01/prompts.sqlite3`. Repeated backups on the same day atomically replace that day's snapshot.
 
+### Running the Tests
+
+```bash
+python -m unittest discover -s tests -t .
+```
+
+The tests run on Qt's offscreen platform, so no window opens. They cover drag grouping and drag reordering in the navigation list.
+
 ### Project Structure
 
 ```text
@@ -399,6 +416,7 @@ prompt-manager/
 │   ├── storage.py            # SQLite repository, schema migration, legacy import
 │   ├── models.py             # Prompt / PromptGroup data models
 │   └── placeholders.py       # Placeholder and import marker parsing and rendering
+├── tests/                    # Regression tests: list drag grouping and reordering (offscreen)
 ├── launcher.py               # PyInstaller entry point
 ├── build.py                  # Single-file executable build script
 └── pyproject.toml            # Project metadata and dependencies
