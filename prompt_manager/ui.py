@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
@@ -724,6 +725,11 @@ class MainWindow(QMainWindow):
         self.item_name_max_length = self._read_item_name_max_length(self.service.settings())
         self._loading_editor = False
         self._loading_temporary = False
+        # Every Markdown pane of the window, and the one the shared formatting
+        # actions currently target.  Both are filled in by ``_build_ui``; the
+        # empty default keeps event delivery safe before that happens.
+        self._markdown_editors: tuple[MarkdownEditor, ...] = ()
+        self._last_focused_editor: MarkdownEditor | None = None
         # Double Shift gesture state.
         #
         # ``_last_shift_press_time`` holds the monotonic time of the most
@@ -828,7 +834,7 @@ class MainWindow(QMainWindow):
         self.temporary_text_button = QPushButton("临时文本")
         self.temporary_text_button.setObjectName("TemporaryButton")
         self.temporary_text_button.setCheckable(True)
-        self.temporary_text_button.setToolTip("打开或关闭持久保存的临时文本面板")
+        self.temporary_text_button.setToolTip("打开或关闭支持 Markdown 的临时文本面板")
         self.temporary_text_button.clicked.connect(self.toggle_temporary_text)
         new_button = QPushButton("新建")
         new_button.setObjectName("PrimaryButton")
@@ -888,15 +894,22 @@ class MainWindow(QMainWindow):
         temporary_layout.setContentsMargins(12, 12, 12, 12)
         temporary_label = QLabel("临时文本")
         temporary_label.setStyleSheet("font-size: 16px; font-weight: 700;")
-        self.temporary_text_edit = QTextEdit()
-        self.temporary_text_edit.setAcceptRichText(False)
-        self.temporary_text_edit.setPlaceholderText("这里的内容会自动保存，可作为临时记录区使用。")
+        # The scratch pane is the same Markdown editor as the prompt pane, so
+        # highlighting, folding, and the shared editing shortcuts behave the
+        # same in both.
+        self.temporary_text_edit = MarkdownEditor()
+        self.temporary_text_edit.setPlaceholderText(
+            "支持 Markdown。这里的内容会自动保存，可作为临时记录区使用。"
+        )
         self.temporary_text_edit.setPlainText(self.service.settings().get("temporary_text", ""))
         temporary_layout.addWidget(temporary_label)
         temporary_layout.addWidget(self.temporary_text_edit, 1)
         self.editing_splitter.addWidget(self.temporary_panel)
         self.temporary_panel.setVisible(False)
         self.editing_splitter.setSizes([1080, 900])
+        self._markdown_editors = (self.content_edit, self.temporary_text_edit)
+        for markdown_editor in self._markdown_editors:
+            markdown_editor.installEventFilter(self)
         editor_layout.addWidget(self.editing_splitter, 1)
         editor_layout.addLayout(self._build_format_toolbar())
         hint = QLabel("修改会自动保存。编辑器快捷键可在设置中查看和修改。")
@@ -946,17 +959,21 @@ class MainWindow(QMainWindow):
             return DEFAULT_ITEM_NAME_MAX_LENGTH
 
     def _build_format_toolbar(self) -> QHBoxLayout:
-        """Build common Markdown actions and put less-used actions in a menu."""
+        """Build common Markdown actions and put less-used actions in a menu.
+
+        Every action modifies the Markdown pane that last had focus, so the
+        toolbar works for the prompt editor and the temporary editor alike.
+        """
 
         layout = QHBoxLayout()
         actions = (
-            ("H1", "在当前行添加一级标题", lambda: self.content_edit.prefix_current_line("# ")),
-            ("H2", "在当前行添加二级标题", lambda: self.content_edit.prefix_current_line("## ")),
-            ("粗体", "将选中文本包裹为 **文本**", lambda: self.content_edit.wrap_selection("**")),
-            ("斜体", "将选中文本包裹为 *文本*", lambda: self.content_edit.wrap_selection("*")),
-            ("代码", "将选中文本包裹为 `代码`", lambda: self.content_edit.wrap_selection("`")),
-            ("引用", "在当前行添加 > 引用符号", lambda: self.content_edit.prefix_current_line("> ")),
-            ("列表", "在当前行添加 - 列表符号", lambda: self.content_edit.prefix_current_line("- ")),
+            ("H1", "在当前行添加一级标题", lambda: self._active_editor().prefix_current_line("# ")),
+            ("H2", "在当前行添加二级标题", lambda: self._active_editor().prefix_current_line("## ")),
+            ("粗体", "将选中文本包裹为 **文本**", lambda: self._active_editor().wrap_selection("**")),
+            ("斜体", "将选中文本包裹为 *文本*", lambda: self._active_editor().wrap_selection("*")),
+            ("代码", "将选中文本包裹为 `代码`", lambda: self._active_editor().wrap_selection("`")),
+            ("引用", "在当前行添加 > 引用符号", lambda: self._active_editor().prefix_current_line("> ")),
+            ("列表", "在当前行添加 - 列表符号", lambda: self._active_editor().prefix_current_line("- ")),
         )
         for text, tip, callback in actions:
             button = QPushButton(text)
@@ -968,7 +985,7 @@ class MainWindow(QMainWindow):
         more.setToolTip("更多 Markdown 格式与占位符操作")
         menu = QMenu(more)
         for text, callback in (
-            ("H3 标题", lambda: self.content_edit.prefix_current_line("### ")),
+            ("H3 标题", lambda: self._active_editor().prefix_current_line("### ")),
             ("链接 [文字](地址)", self.insert_link),
             ("代码块 ```", self.insert_code_block),
             ("插入替换占位符", lambda: self.insert_marker("replace")),
@@ -982,6 +999,19 @@ class MainWindow(QMainWindow):
         layout.addStretch()
         return layout
 
+    def _active_editor(self) -> MarkdownEditor:
+        """Return the Markdown pane the shared editing actions must modify.
+
+        The prompt editor is the default so that every action keeps its
+        original target while the temporary pane is hidden or has never been
+        used.
+        """
+
+        editor = self._last_focused_editor
+        if editor is not None and editor.isVisible():
+            return editor
+        return self.content_edit
+
     def _install_shortcuts(self) -> None:
         settings = DEFAULT_SHORTCUTS | self.service.settings()
         for shortcut in self._shortcuts:
@@ -993,44 +1023,57 @@ class MainWindow(QMainWindow):
             "insert_import": lambda: self.insert_marker("import"),
             "settings": self.open_settings,
         }
-        editor_actions = {
-            "find": self.content_edit.open_find_bar,
-            "replace": self.content_edit.open_replace_bar,
-            "expand_selection": self.content_edit.expand_selection,
-            "copy_line": lambda: self._copy_or_cut_editor_line(False),
-            "cut_line": lambda: self._copy_or_cut_editor_line(True),
-            "move_line_up": lambda: self.content_edit.move_current_line(-1),
-            "move_line_down": lambda: self.content_edit.move_current_line(1),
-            "fold_section": self.content_edit.collapse_section,
-            "unfold_section": lambda: self.content_edit.expand_section(recursive=False),
-            "unfold_section_recursive": lambda: self.content_edit.expand_section(recursive=True),
-            "expand_all": self.content_edit.expand_all,
-            "collapse_all": self.content_edit.collapse_all,
-        }
-        for key, callback in (global_actions | editor_actions).items():
+        # Global actions belong to the window; the editor actions are bound once
+        # per Markdown pane so that each of them only fires while that pane, or
+        # one of its children, holds the focus.
+        bindings: list[tuple[str, QWidget, Callable[[], None]]] = [
+            (key, self, callback) for key, callback in global_actions.items()
+        ]
+        for editor in self._markdown_editors:
+            bindings.extend(
+                (key, editor, callback) for key, callback in self._editor_actions(editor).items()
+            )
+        for key, parent, callback in bindings:
             sequence_text = settings.get(key, DEFAULT_SHORTCUTS[key])
             if not sequence_text.strip():
                 continue
-            parent = self if key in global_actions else self.content_edit
             shortcut = QShortcut(QKeySequence(sequence_text), parent)
             shortcut.setContext(
                 Qt.ShortcutContext.WindowShortcut
-                if key in global_actions
+                if parent is self
                 else Qt.ShortcutContext.WidgetWithChildrenShortcut
             )
             shortcut.activated.connect(callback)
             self._shortcuts.append(shortcut)
 
-    def _copy_or_cut_editor_line(self, cut: bool) -> None:
+    def _editor_actions(self, editor: MarkdownEditor) -> dict[str, Callable[[], None]]:
+        """Return the editor shortcuts bound to one Markdown pane."""
+
+        return {
+            "find": editor.open_find_bar,
+            "replace": editor.open_replace_bar,
+            "expand_selection": editor.expand_selection,
+            "copy_line": lambda: self._copy_or_cut_editor_line(editor, False),
+            "cut_line": lambda: self._copy_or_cut_editor_line(editor, True),
+            "move_line_up": lambda: editor.move_current_line(-1),
+            "move_line_down": lambda: editor.move_current_line(1),
+            "fold_section": editor.collapse_section,
+            "unfold_section": lambda: editor.expand_section(recursive=False),
+            "unfold_section_recursive": lambda: editor.expand_section(recursive=True),
+            "expand_all": editor.expand_all,
+            "collapse_all": editor.collapse_all,
+        }
+
+    def _copy_or_cut_editor_line(self, editor: MarkdownEditor, cut: bool) -> None:
         """Keep normal selected-text copy behavior and edit whole lines otherwise."""
 
-        if self.content_edit.textCursor().hasSelection():
-            (self.content_edit.cut if cut else self.content_edit.copy)()
+        if editor.textCursor().hasSelection():
+            (editor.cut if cut else editor.copy)()
             return
-        self.content_edit._copy_or_cut_current_line(cut)
+        editor._copy_or_cut_current_line(cut)
 
     def toggle_temporary_text(self) -> None:
-        """Show or hide the persistent temporary-text editor."""
+        """Show or hide the persistent temporary-text Markdown editor."""
 
         visible = not self.temporary_panel.isVisible()
         self.temporary_panel.setVisible(visible)
@@ -1463,26 +1506,28 @@ class MainWindow(QMainWindow):
     def insert_marker(self, kind: str) -> None:
         """Insert a marker at the cursor without blocking the editing flow."""
 
+        editor = self._active_editor()
         marker = "=====REPLACE: 标题=====" if kind == "replace" else "=====IMPORT: ====="
-        cursor = self.content_edit.textCursor()
+        cursor = editor.textCursor()
         marker_start = cursor.selectionStart() if cursor.hasSelection() else cursor.position()
         cursor.insertText(marker)
         # Leave the caret inside the marker, immediately before its closing
         # delimiter, so the suggested label can be edited in place.
         cursor.setPosition(marker_start + len(marker) - len("====="))
-        self.content_edit.setTextCursor(cursor)
-        self.content_edit.setFocus()
+        editor.setTextCursor(cursor)
+        editor.setFocus()
         if kind != "replace":
-            self.content_edit._update_import_completion()
+            editor._update_import_completion()
 
     def insert_link(self) -> None:
-        self.content_edit.wrap_selection("[", "](链接地址)")
+        self._active_editor().wrap_selection("[", "](链接地址)")
 
     def insert_code_block(self) -> None:
-        cursor = self.content_edit.textCursor()
+        editor = self._active_editor()
+        cursor = editor.textCursor()
         selected = cursor.selectedText()
         cursor.insertText(f"```\n{selected or '代码'}\n```")
-        self.content_edit.setTextCursor(cursor)
+        editor.setTextCursor(cursor)
 
     def open_settings(self) -> None:
         dialog = SettingsDialog(self.service, DEFAULT_SHORTCUTS | self.service.settings(), self)
@@ -1731,7 +1776,7 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "无法完成操作", message)
 
     def eventFilter(self, obj: object, event: QEvent) -> bool:  # noqa: N802 - Qt override
-        """Open the fill dialog when Shift is pressed twice in quick succession.
+        """Track the focused Markdown pane and open the fill dialog on double Shift.
 
         The filter is installed on :class:`QApplication` so the gesture fires
         no matter which child widget owns the keyboard focus, as long as the
@@ -1752,6 +1797,13 @@ class MainWindow(QMainWindow):
             behaviour in the focused widget is preserved.
         """
 
+        if event.type() == QEvent.Type.FocusIn and any(
+                obj is editor for editor in self._markdown_editors
+        ):
+            # Remember which Markdown pane the user is working in.  The filter
+            # is installed on both panes so the shared formatting actions follow
+            # the focused pane even when it is the temporary one.
+            self._last_focused_editor = cast(MarkdownEditor, obj)
         if (
                 event.type() == QEvent.Type.KeyPress
                 and isinstance(obj, QWidget)

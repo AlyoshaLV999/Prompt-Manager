@@ -17,7 +17,7 @@ Prompt Manager 是一个本地运行的 Markdown 提示词管理器，提供桌�
 - **占位符输入**：在提示词中使用 `=====REPLACE: 标题=====` 声明输入项，使用提示词时弹窗填写，输入值会被记忆以便下次复用。
 - **固定预设导入**：使用 `=====IMPORT: 名称=====` 引用固定预设，渲染时递归展开，并检测循环导入。
 - **导入自动补全**：在编辑器中输入导入标记时，可按名称或中文拼音首字母补全固定预设。
-- **临时文本面板**：一个持久保存的临时记录区，输入后自动写入本地数据库。
+- **临时文本面板**：一个持久保存的临时记录区，使用与内容编辑区相同的 Markdown 编辑器（语法高亮、折叠、查找替换与整行操作），输入后自动写入本地数据库。
 - **内置 Agent 面板**：通过 OpenAI 兼容接口与模型对话，模型可调用受限工具直接读取和管理本机的提示词与分组。
 - **附件引用**：Agent 面板支持拖拽或选择本地文本文件，作为对话上下文发送。
 - **数据库备份**：一键创建经过完整性校验的 SQLite 快照，保存到按日期命名的子目录。
@@ -173,7 +173,7 @@ Agent 的 API Key 只在本次运行内保留，不会写入本地数据库。Ol
 | 展开全部段落 | `Ctrl+Shift++` |
 | 折叠全部段落 | `Ctrl+Shift+-` |
 
-编辑器快捷键仅在内容编辑区获得焦点时生效，所有快捷键都可以在设置中重新绑定。
+编辑器快捷键仅在内容编辑区或临时文本区获得焦点时生效；格式工具栏始终作用于最近获得焦点的那个编辑区，所有快捷键都可以在设置中重新绑定。
 
 #### 数据备份
 
@@ -230,7 +230,7 @@ Prompt Manager is a local Markdown prompt manager with a desktop GUI. It keeps y
 - **Placeholder inputs**: declare inputs with `=====REPLACE: title=====`; values are collected in a dialog and remembered for next time.
 - **Fixed preset imports**: reference a fixed preset with `=====IMPORT: name=====`; imports are expanded recursively with cycle detection.
 - **Import completion**: typing an import marker completes fixed preset names by name or by Chinese pinyin initials.
-- **Temporary text panel**: a persistent scratch area that autosaves into the local database.
+- **Temporary text panel**: a persistent scratch area that uses the same Markdown editor as the prompt pane (syntax colouring, folding, find and replace, whole-line actions) and autosaves into the local database.
 - **Built-in Agent panel**: chat with an OpenAI-compatible model that can call a bounded tool set to read and manage local prompts and groups.
 - **File attachments**: drag or pick local text files in the Agent panel to send them as conversation context.
 - **Database backup**: create an integrity-checked SQLite snapshot in a date-named subdirectory.
@@ -386,7 +386,7 @@ Deletion only happens when the conversation explicitly asks for it. The Agent pa
 | Expand all sections | `Ctrl+Shift++` |
 | Collapse all sections | `Ctrl+Shift+-` |
 
-Editor shortcuts only fire while the content editor has focus, and every shortcut can be rebound in settings.
+Editor shortcuts only fire while the prompt editor or the temporary text editor has focus; the formatting toolbar always acts on the Markdown editor that last had focus, and every shortcut can be rebound in settings.
 
 #### Database Backup
 
