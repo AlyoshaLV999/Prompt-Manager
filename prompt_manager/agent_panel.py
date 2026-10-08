@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -14,17 +15,20 @@ from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QTextBrowser,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from .agent import AgentRequestError, request_completion
+from .agent import PROVIDER_DEFAULTS, AgentRequestError, provider_config, request_completion
 
 logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 8
@@ -101,12 +105,8 @@ class _FileDropLineEdit(QLineEdit):
             event.ignore()
 
 
-class _CollapsibleSection(QWidget):
-    """A single transcript entry with a clickable header that toggles content visibility.
-
-    Tool-call and system messages start collapsed; user and Agent messages
-    start expanded, matching the UX of DeepSeek Harness / Codex.
-    """
+class _CollapsibleSection(QFrame):
+    """Accessible transcript card with a compact, keyboard-operated header."""
 
     def __init__(
         self,
@@ -116,83 +116,56 @@ class _CollapsibleSection(QWidget):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._collapsed = collapsed
-        self._content_text = content
-        self._speaker = speaker
+        self.setObjectName("TranscriptEntry")
+        role = {"你": "user", "Agent": "assistant", "工具": "tool", "系统": "system"}.get(speaker, "system")
+        self.setProperty("entryRole", role)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(8, 6, 8, 6)
         root.setSpacing(0)
 
-        # Header row: chevron + speaker label
-        self._header = QWidget()
-        self._header.setObjectName("CollapsibleHeader")
-        self._header.setCursor(Qt.CursorShape.PointingHandCursor)
-        header_layout = QHBoxLayout(self._header)
-        header_layout.setContentsMargins(6, 5, 6, 5)
-        header_layout.setSpacing(6)
-
-        self._chevron = QLabel()
-        self._chevron.setObjectName("CollapsibleChevron")
-        self._chevron.setFixedWidth(14)
-        self._chevron.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        self._speaker_label = QLabel(speaker)
-        self._speaker_label.setObjectName("CollapsibleSpeaker")
-
-        # Summary preview for collapsed state
+        header_layout = QHBoxLayout()
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(4)
+        self._toggle_button = QToolButton()
+        self._toggle_button.setObjectName("TranscriptToggle")
+        self._toggle_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._toggle_button.setCheckable(True)
+        self._toggle_button.setChecked(not collapsed)
+        self._toggle_button.setMinimumHeight(30)
+        label = f"工具调用 · {content.partition(':')[0]}" if role == "tool" else speaker
+        self._toggle_button.setText(label)
+        self._toggle_button.setAccessibleName(f"展开或收起{label}")
+        self._toggle_button.toggled.connect(self._apply_collapse_state)
         self._summary_label = QLabel()
-        self._summary_label.setObjectName("CollapsibleSummary")
+        self._summary_label.setObjectName("TranscriptSummary")
         self._summary_label.setWordWrap(False)
-
-        header_layout.addWidget(self._chevron)
-        header_layout.addWidget(self._speaker_label)
+        self._summary_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        preview = "查看执行结果" if role == "tool" else " ".join(content.split())[:56]
+        self._summary_label.setText(preview + ("…" if len(" ".join(content.split())) > 56 and role != "tool" else ""))
+        self._summary_label.setToolTip(preview)
+        header_layout.addWidget(self._toggle_button)
         header_layout.addWidget(self._summary_label, 1)
-        root.addWidget(self._header)
+        root.addLayout(header_layout)
 
-        # Content area: Markdown browser
         self._content_browser = QTextBrowser()
-        self._content_browser.setObjectName("CollapsibleContent")
+        self._content_browser.setObjectName("TranscriptContent")
         self._content_browser.setReadOnly(True)
         self._content_browser.setOpenLinks(False)
         self._content_browser.setOpenExternalLinks(False)
         self._content_browser.setMarkdown(content)
-        # Size hint based on content length to avoid excessive vertical space
-        line_count = content.count("\n") + 1
-        preferred_height = min(max(line_count * 20 + 16, 40), 320)
+        line_count = sum(max(1, math.ceil(len(line) / 42)) for line in content.splitlines())
+        preferred_height = min(max(line_count * 20 + 14, 40), 300)
         self._content_browser.setFixedHeight(preferred_height)
         root.addWidget(self._content_browser)
+        self._apply_collapse_state(not collapsed)
 
-        self._header.mousePressEvent = self._toggle  # type: ignore[assignment]
-
-        self._apply_collapse_state()
-
-    def _toggle(self, _event: Any = None) -> None:
-        """Toggle the collapsed/expanded state."""
-        self._collapsed = not self._collapsed
-        self._apply_collapse_state()
-
-    def _apply_collapse_state(self) -> None:
+    def _apply_collapse_state(self, expanded: bool) -> None:
         """Update chevron, content visibility and summary for current state."""
-        if self._collapsed:
-            self._chevron.setText("▶")
-            self._content_browser.setVisible(False)
-            # Show a short plain-text preview when collapsed
-            preview = self._content_text.replace("\n", " ").strip()
-            if len(preview) > 80:
-                preview = preview[:80] + "…"
-            self._summary_label.setText(preview)
-            self._summary_label.setVisible(True)
-        else:
-            self._chevron.setText("▼")
-            self._content_browser.setVisible(True)
-            self._summary_label.setVisible(False)
-
-    def expand(self) -> None:
-        """Force-expand this section (used when new content is appended)."""
-        if self._collapsed:
-            self._collapsed = False
-            self._apply_collapse_state()
+        self._toggle_button.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self._toggle_button.setToolTip("收起内容" if expanded else "展开内容")
+        self._content_browser.setVisible(expanded)
+        self._summary_label.setVisible(not expanded)
 
 
 class _TranscriptContainer(QScrollArea):
@@ -206,8 +179,8 @@ class _TranscriptContainer(QScrollArea):
 
         self._container = QWidget()
         self._layout = QVBoxLayout(self._container)
-        self._layout.setContentsMargins(0, 0, 0, 0)
-        self._layout.setSpacing(2)
+        self._layout.setContentsMargins(2, 2, 6, 2)
+        self._layout.setSpacing(8)
         self._layout.addStretch()
         self.setWidget(self._container)
 
@@ -219,6 +192,14 @@ class _TranscriptContainer(QScrollArea):
             section.setParent(None)
             section.deleteLater()
         self._sections.clear()
+
+    def remove_first(self, count: int) -> None:
+        """Discard trimmed cards without resetting the remaining collapse state."""
+
+        for section in self._sections[:count]:
+            self._layout.removeWidget(section)
+            section.deleteLater()
+        del self._sections[:count]
 
     def add_section(self, section: _CollapsibleSection) -> None:
         """Append a section before the trailing stretch."""
@@ -524,15 +505,15 @@ class AgentPanel(QWidget):
         self.main_window.capture_agent_backup()
         settings = self.main_window.service.settings()
         provider = settings.get("agent_provider", "openai")
-        from .agent import PROVIDER_DEFAULTS
-
-        default_url, default_model = PROVIDER_DEFAULTS.get(provider, PROVIDER_DEFAULTS["openai"])
-        base_url = settings.get("agent_base_url", default_url).strip()
-        model = settings.get("agent_model", default_model).strip()
-        key = getattr(self.main_window, "_agent_api_key", "")
+        if provider not in PROVIDER_DEFAULTS:
+            provider = "openai"
+        base_url, model = provider_config(settings, provider)
+        key = getattr(self.main_window, "_agent_api_keys", {}).get(provider, "")
+        if not key and not hasattr(self.main_window, "_agent_api_keys"):
+            key = getattr(self.main_window, "_agent_api_key", "")
         env_key = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY", "glm": "GLM_API_KEY"}.get(provider)
         key = key or (os.environ.get(env_key, "") if env_key else "")
-        thread = _CompletionThread(base_url, model, key, [SYSTEM_MESSAGE, *self.messages[-MAX_HISTORY_MESSAGES:]])
+        thread = _CompletionThread(base_url.strip(), model.strip(), key, [SYSTEM_MESSAGE, *self.messages[-MAX_HISTORY_MESSAGES:]])
         self._thread = thread
         self._worker_threads.append(thread)
         thread.completed.connect(self._on_completed)
@@ -602,7 +583,8 @@ class AgentPanel(QWidget):
     def _append_transcript(self, speaker: str, content: str) -> None:
         self._transcript_entries.append((speaker, content))
         self._trim_transcript()
-        self._render_transcript()
+        self.transcript.add_section(_CollapsibleSection(speaker, content, collapsed=speaker in ("工具", "系统")))
+        self.transcript.scroll_to_bottom()
 
     def _render_transcript(self) -> None:
         """Render the retained entries as collapsible sections.
@@ -627,6 +609,7 @@ class AgentPanel(QWidget):
         if overflow <= 0:
             return
         del self._transcript_entries[:overflow]
+        self.transcript.remove_first(overflow)
         if self._retry_transcript_count is not None:
             self._retry_transcript_count -= overflow
 
