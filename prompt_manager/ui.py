@@ -83,11 +83,12 @@ QFrame#TranscriptEntry[entryRole="user"] { background: #f5f3ff; border-color: #d
 QFrame#TranscriptEntry[entryRole="tool"] { background: #f7f8fb; border-color: #dfe3eb; }
 QFrame#TranscriptEntry[entryRole="system"] { background: #fff9ed; border-color: #e9dcb7; }
 QToolButton#TranscriptToggle {
-    background: transparent; color: #292f3d; font-size: 13px; font-weight: 700;
-    border: none; border-radius: 6px; padding: 4px 7px; text-align: left;
+    background: transparent; color: #292f3d;
+    border: none; border-radius: 6px; padding: 0;
 }
 QToolButton#TranscriptToggle:hover { background: #e9e7f2; }
 QToolButton#TranscriptToggle:focus { border: 1px solid #6d5ce7; }
+QLabel#TranscriptSpeaker { color: #292f3d; font-size: 13px; font-weight: 700; }
 QLabel#TranscriptSummary { color: #545d70; font-size: 12px; padding-right: 4px; }
 QTextBrowser#TranscriptContent {
     background: transparent; color: #252a37; border: none; padding: 4px 7px 2px 7px;

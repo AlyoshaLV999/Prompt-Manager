@@ -7,7 +7,7 @@ import logging
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -87,14 +87,18 @@ def request_completion(
     messages: list[dict[str, Any]],
     *,
     timeout: float = 90,
+    on_delta: Callable[[str], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> AgentResponse:
-    """Send a chat completion request to an OpenAI-compatible provider.
+    """Stream a chat completion, returning complete text and tool calls.
 
     :param base_url: Provider base URL, with or without a trailing ``/v1``.
     :param model: Provider model identifier.
     :param api_key: Session key; may be empty for local Ollama servers.
     :param messages: OpenAI chat messages including any prior tool results.
     :param timeout: Maximum time to wait for the provider response.
+    :param on_delta: Optional callback for each text fragment, on the calling thread.
+    :param should_cancel: Optional check between stream events to abandon a request.
     :return: Assistant text and validated-shape tool call records.
     :raises AgentRequestError: If the endpoint, response, or HTTP request fails.
     """
@@ -105,22 +109,31 @@ def request_completion(
     if not model.strip():
         raise AgentRequestError("请在设置中填写 Agent 模型名称")
     endpoint = root if root.endswith("/chat/completions") else f"{root}/chat/completions"
-    payload = json.dumps({"model": model.strip(), "messages": messages, "tools": AGENT_TOOLS, "tool_choice": "auto"}).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
+    payload = json.dumps({"model": model.strip(), "messages": messages, "tools": AGENT_TOOLS,
+                          "tool_choice": "auto", "stream": True}).encode("utf-8")
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(endpoint, data=payload, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            content_type = response.headers.get("Content-Type", "").lower()
+            if "text/event-stream" in content_type:
+                return _read_completion_stream(response, on_delta, should_cancel)
             body = response.read(MAX_RESPONSE_BYTES + 1)
-        if len(body) > MAX_RESPONSE_BYTES:
-            raise AgentRequestError("Agent 响应超过 4 MiB 限制")
-        data = json.loads(body.decode("utf-8"))
-        choice = data["choices"][0]["message"]
-        calls = choice.get("tool_calls") or []
-        if not isinstance(calls, list):
-            raise ValueError("tool_calls 格式无效")
-        return AgentResponse(str(choice.get("content") or ""), calls)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise AgentRequestError("Agent 响应超过 4 MiB 限制")
+            data = json.loads(body.decode("utf-8"))
+            choice = data["choices"][0]["message"]
+            calls = choice.get("tool_calls") or []
+            if not isinstance(calls, list):
+                raise ValueError("tool_calls 格式无效")
+            content = choice.get("content") or ""
+            if not isinstance(content, str):
+                raise ValueError("content 格式无效")
+            if content and on_delta and not (should_cancel and should_cancel()):
+                on_delta(content)
+            return AgentResponse(content, calls)
     except urllib.error.HTTPError as exc:
         detail = exc.read(2048).decode("utf-8", errors="replace")
         raise AgentRequestError(f"模型服务返回 HTTP {exc.code}: {detail}") from exc
@@ -128,6 +141,109 @@ def request_completion(
         raise AgentRequestError(f"无法连接模型服务: {exc}") from exc
     except (UnicodeDecodeError, json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
         raise AgentRequestError(f"模型服务返回的数据格式无效: {exc}") from exc
+
+
+def _read_completion_stream(
+    response: Any,
+    on_delta: Callable[[str], None] | None,
+    should_cancel: Callable[[], bool] | None,
+) -> AgentResponse:
+    """Read bounded SSE frames and assemble indexed tool-call fragments."""
+
+    text_parts: list[str] = []
+    calls: dict[int, dict[str, Any]] = {}
+    data_lines: list[str] = []
+    total_bytes = 0
+    done = False
+
+    def consume_frame() -> bool:
+        if not data_lines:
+            return False
+        payload = "\n".join(data_lines)
+        data_lines.clear()
+        if payload.strip() == "[DONE]":
+            return True
+        chunk = json.loads(payload)
+        if not isinstance(chunk, dict):
+            raise ValueError("SSE 事件不是 JSON 对象")
+        if "error" in chunk:
+            error = chunk["error"]
+            detail = error.get("message", "未知错误") if isinstance(error, dict) else str(error)
+            raise AgentRequestError(f"模型服务流式请求失败: {detail}")
+        choices = chunk.get("choices") or []
+        if not isinstance(choices, list):
+            raise ValueError("choices 格式无效")
+        if not choices:
+            return False  # Usage-only final event.
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            raise ValueError("choice 格式无效")
+        delta = choice.get("delta") or {}
+        if not isinstance(delta, dict):
+            raise ValueError("delta 格式无效")
+        fragment = delta.get("content")
+        if fragment is not None:
+            if not isinstance(fragment, str):
+                raise ValueError("content 增量格式无效")
+            text_parts.append(fragment)
+            if fragment and on_delta:
+                on_delta(fragment)
+        fragments = delta.get("tool_calls") or []
+        if not isinstance(fragments, list):
+            raise ValueError("tool_calls 增量格式无效")
+        for position, part in enumerate(fragments):
+            if not isinstance(part, dict):
+                raise ValueError("tool_calls 增量格式无效")
+            index = part.get("index", position)
+            if type(index) is not int or not 0 <= index < 64:
+                raise ValueError("tool_calls 索引无效")
+            call = calls.setdefault(index, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+            for field in ("id", "type"):
+                value = part.get(field)
+                if value is not None:
+                    if not isinstance(value, str):
+                        raise ValueError(f"tool_calls.{field} 格式无效")
+                    if field == "type":
+                        call[field] = value
+                    else:
+                        call[field] += value
+            function = part.get("function") or {}
+            if not isinstance(function, dict):
+                raise ValueError("tool_calls.function 格式无效")
+            for field in ("name", "arguments"):
+                value = function.get(field)
+                if value is not None:
+                    if not isinstance(value, str):
+                        raise ValueError(f"tool_calls.function.{field} 格式无效")
+                    call["function"][field] += value
+        return False
+
+    while True:
+        if should_cancel and should_cancel():
+            raise AgentRequestError("请求已停止")
+        line = response.readline(MAX_RESPONSE_BYTES + 1)
+        if not line:
+            break
+        total_bytes += len(line)
+        if total_bytes > MAX_RESPONSE_BYTES:
+            raise AgentRequestError("Agent 响应超过 4 MiB 限制")
+        decoded = line.decode("utf-8-sig").rstrip("\r\n")
+        if not decoded:
+            if consume_frame():
+                done = True
+                break
+        elif decoded.startswith("data:"):
+            data_lines.append(decoded[5:].lstrip(" "))
+    if not done and data_lines:
+        done = consume_frame()
+    if not done:
+        raise AgentRequestError("模型服务流式响应意外中断")
+    ordered_calls = [calls[index] for index in sorted(calls)]
+    for call in ordered_calls:
+        if not call["id"] or call["type"] != "function" or not call["function"]["name"]:
+            raise AgentRequestError("模型服务返回了不完整的工具调用")
+        call["function"]["arguments"] = call["function"]["arguments"] or "{}"
+    return AgentResponse("".join(text_parts), ordered_calls)
 
 
 def fetch_ollama_models(base_url: str, *, timeout: float = OLLAMA_MODEL_LIST_TIMEOUT) -> list[str]:

@@ -11,8 +11,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QThread, Qt, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtCore import QThread, QTimer, Qt, Signal
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QTextCursor
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -64,6 +64,7 @@ class _CompletionThread(QThread):
     """Perform one provider request away from the GUI thread."""
 
     completed = Signal(object, str)
+    delta = Signal(str)
 
     def __init__(self, base_url: str, model: str, api_key: str, messages: list[dict[str, Any]]) -> None:
         super().__init__()
@@ -73,11 +74,36 @@ class _CompletionThread(QThread):
         self.messages = messages
 
     def run(self) -> None:
+        pending: list[str] = []
+        pending_size = 0
+        last_emit = 0.0  # Show the first fragment without waiting for a batch.
+
+        def receive(fragment: str) -> None:
+            nonlocal pending_size, last_emit
+            pending.append(fragment)
+            pending_size += len(fragment)
+            now = time.monotonic()
+            if pending_size >= 128 or now - last_emit >= 0.05:
+                flush()
+                last_emit = now
+
+        def flush() -> None:
+            nonlocal pending_size
+            if pending:
+                self.delta.emit("".join(pending))
+                pending.clear()
+                pending_size = 0
+
         try:
-            result = request_completion(self.base_url, self.model, self.api_key, self.messages)
+            result = request_completion(
+                self.base_url, self.model, self.api_key, self.messages,
+                on_delta=receive, should_cancel=self.isInterruptionRequested,
+            )
         except AgentRequestError as exc:
+            flush()
             self.completed.emit(None, str(exc))
         else:
+            flush()
             self.completed.emit(result, "")
 
 
@@ -129,22 +155,22 @@ class _CollapsibleSection(QFrame):
         header_layout.setSpacing(4)
         self._toggle_button = QToolButton()
         self._toggle_button.setObjectName("TranscriptToggle")
-        self._toggle_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._toggle_button.setCheckable(True)
         self._toggle_button.setChecked(not collapsed)
-        self._toggle_button.setMinimumHeight(30)
-        label = f"工具调用 · {content.partition(':')[0]}" if role == "tool" else speaker
-        self._toggle_button.setText(label)
+        self._toggle_button.setFixedSize(32, 32)
+        label = "工具调用" if role == "tool" else speaker
         self._toggle_button.setAccessibleName(f"展开或收起{label}")
         self._toggle_button.toggled.connect(self._apply_collapse_state)
+        self._speaker_label = QLabel(label)
+        self._speaker_label.setObjectName("TranscriptSpeaker")
+        self._speaker_label.setFixedWidth(76)
+        self._speaker_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         self._summary_label = QLabel()
         self._summary_label.setObjectName("TranscriptSummary")
         self._summary_label.setWordWrap(False)
         self._summary_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        preview = "查看执行结果" if role == "tool" else " ".join(content.split())[:56]
-        self._summary_label.setText(preview + ("…" if len(" ".join(content.split())) > 56 and role != "tool" else ""))
-        self._summary_label.setToolTip(preview)
         header_layout.addWidget(self._toggle_button)
+        header_layout.addWidget(self._speaker_label)
         header_layout.addWidget(self._summary_label, 1)
         root.addLayout(header_layout)
 
@@ -153,12 +179,48 @@ class _CollapsibleSection(QFrame):
         self._content_browser.setReadOnly(True)
         self._content_browser.setOpenLinks(False)
         self._content_browser.setOpenExternalLinks(False)
-        self._content_browser.setMarkdown(content)
-        line_count = sum(max(1, math.ceil(len(line) / 42)) for line in content.splitlines())
-        preferred_height = min(max(line_count * 20 + 14, 40), 300)
-        self._content_browser.setFixedHeight(preferred_height)
         root.addWidget(self._content_browser)
+        self._content_text = ""
+        self._streaming = False
+        self._stream_chars = 0
+        self._stream_newlines = 0
+        self.set_content(content)
         self._apply_collapse_state(not collapsed)
+
+    def set_content(self, content: str) -> None:
+        """Render completed content and update its compact preview."""
+
+        self._streaming = False
+        self._content_text = content
+        self._content_browser.setMarkdown(content)
+        self._resize_content()
+        summary = content.partition(":")[0] if self.property("entryRole") == "tool" else " ".join(content.split())
+        self._summary_label.setText(summary[:56] + ("…" if len(summary) > 56 else ""))
+        self._summary_label.setToolTip(summary)
+
+    def append_stream_text(self, fragment: str) -> None:
+        """Append plain text cheaply; final Markdown is rendered on completion."""
+
+        if not self._streaming:
+            self._content_browser.setPlainText("")
+            self._streaming = True
+        cursor = self._content_browser.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText(fragment)
+        self._content_browser.setTextCursor(cursor)
+        self._stream_chars += len(fragment)
+        self._stream_newlines += fragment.count("\n")
+        estimated_lines = max(1, math.ceil(self._stream_chars / 42) + self._stream_newlines)
+        self._content_browser.setFixedHeight(min(max(estimated_lines * 20 + 14, 40), 300))
+
+    def _resize_content(self) -> None:
+        line_count = sum(max(1, math.ceil(len(line) / 42)) for line in self._content_text.splitlines())
+        self._content_browser.setFixedHeight(min(max(line_count * 20 + 14, 40), 300))
+
+    def collapse(self) -> None:
+        """Finish an active process step and free space for the next one."""
+
+        self._toggle_button.setChecked(False)
 
     def _apply_collapse_state(self, expanded: bool) -> None:
         """Update chevron, content visibility and summary for current state."""
@@ -185,6 +247,7 @@ class _TranscriptContainer(QScrollArea):
         self.setWidget(self._container)
 
         self._sections: list[_CollapsibleSection] = []
+        self._scroll_scheduled = False
 
     def clear_sections(self) -> None:
         """Remove all sections."""
@@ -209,6 +272,14 @@ class _TranscriptContainer(QScrollArea):
 
     def scroll_to_bottom(self) -> None:
         """Scroll to the very bottom after content update."""
+
+        if self._scroll_scheduled:
+            return
+        self._scroll_scheduled = True
+        QTimer.singleShot(0, self._apply_scroll_to_bottom)
+
+    def _apply_scroll_to_bottom(self) -> None:
+        self._scroll_scheduled = False
         scrollbar = self.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
 
@@ -221,6 +292,13 @@ class AgentPanel(QWidget):
         self.main_window = main_window
         self.messages: list[dict[str, Any]] = []
         self._thread: _CompletionThread | None = None
+        self._progress_section: _CollapsibleSection | None = None
+        self._stream_section: _CollapsibleSection | None = None
+        self._stream_parts: list[str] = []
+        self._pending_calls: list[dict[str, Any]] | None = None
+        self._pending_call_index = 0
+        self._active_tool_section: _CollapsibleSection | None = None
+        self._tool_sequence = 0
         # Every worker that is still running, including the ones abandoned by
         # "停止".  They must stay referenced until they finish, otherwise the
         # Qt thread object would be destroyed while still running.
@@ -404,7 +482,7 @@ class AgentPanel(QWidget):
     def _on_primary_button_clicked(self) -> None:
         """Send the typed message, or stop the generation that is running."""
 
-        if self._thread is not None:
+        if self._thread is not None or self._pending_calls is not None:
             self.stop_generation()
         else:
             self.send_message()
@@ -413,7 +491,7 @@ class AgentPanel(QWidget):
         """Submit the current user message unless a request is already running."""
 
         content = self.input_edit.text().strip()
-        if (not content and not self._attachments) or self._thread is not None:
+        if (not content and not self._attachments) or self._thread is not None or self._pending_calls is not None:
             return
         try:
             attachment_context = self._attachment_context()
@@ -447,16 +525,32 @@ class AgentPanel(QWidget):
         """
 
         thread = self._thread
-        if thread is None:
+        if thread is None and self._pending_calls is None:
             return
         self._thread = None
-        try:
-            thread.completed.disconnect(self._on_completed)
-        except (RuntimeError, TypeError):
-            logger.debug("Agent completion signal was already disconnected")
-        self._append_transcript("系统", "已停止生成。")
+        if thread is not None:
+            thread.requestInterruption()
+            try:
+                thread.completed.disconnect(self._on_completed)
+            except (RuntimeError, TypeError):
+                logger.debug("Agent completion signal was already disconnected")
+        self._tool_sequence += 1
+        if self._pending_calls is not None:
+            for call in self._pending_calls[self._pending_call_index:]:
+                self.messages.append({
+                    "role": "tool", "tool_call_id": call.get("id", ""),
+                    "content": json.dumps({"error": "用户已停止工具调用"}, ensure_ascii=False),
+                })
+        self._pending_calls = None
+        if self._active_tool_section is not None:
+            self._update_transcript_section(self._active_tool_section, "工具调用已停止，尚未执行。")
+            self._active_tool_section.collapse()
+            self._active_tool_section = None
+        self._finish_progress("已停止生成")
+        self._finalize_stream()
         self.status_label.setText("已停止生成")
         self._set_running(False)
+        self._trim_history()
 
     def clear_conversation(self) -> None:
         """Discard the whole conversation so the model keeps no memory of it."""
@@ -466,6 +560,11 @@ class AgentPanel(QWidget):
         self._transcript_entries.clear()
         self._attachments.clear()
         self._tool_rounds = 0
+        self._progress_section = None
+        self._stream_section = None
+        self._stream_parts.clear()
+        self._pending_calls = None
+        self._active_tool_section = None
         self._retry_message_count = None
         self._retry_transcript_count = None
         self._refresh_attachment_label()
@@ -476,7 +575,7 @@ class AgentPanel(QWidget):
     def retry_last_message(self) -> None:
         """Regenerate the answer to the most recent user message."""
 
-        if self._thread is not None or self._retry_message_count is None:
+        if self._thread is not None or self._pending_calls is not None or self._retry_message_count is None:
             return
         del self.messages[self._retry_message_count:]
         if self._retry_transcript_count is not None:
@@ -495,7 +594,9 @@ class AgentPanel(QWidget):
     def _refresh_retry_button(self) -> None:
         """Offer regeneration only for a finished turn that can be retried."""
 
-        self.retry_button.setVisible(self._retry_message_count is not None and self._thread is None)
+        self.retry_button.setVisible(
+            self._retry_message_count is not None and self._thread is None and self._pending_calls is None
+        )
 
     def _start_request(self) -> None:
         if self._closing:
@@ -514,13 +615,47 @@ class AgentPanel(QWidget):
         env_key = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY", "glm": "GLM_API_KEY"}.get(provider)
         key = key or (os.environ.get(env_key, "") if env_key else "")
         thread = _CompletionThread(base_url.strip(), model.strip(), key, [SYSTEM_MESSAGE, *self.messages[-MAX_HISTORY_MESSAGES:]])
+        self._stream_section = None
+        self._stream_parts.clear()
+        self._progress_section = self._append_transcript("系统", "正在请求模型…", collapsed=False)
         self._thread = thread
         self._worker_threads.append(thread)
+        thread.delta.connect(self._on_delta)
         thread.completed.connect(self._on_completed)
         thread.finished.connect(self._on_thread_finished)
         self.status_label.setText("正在请求模型…")
         self._set_running(True)
         thread.start()
+
+    def _on_delta(self, fragment: str) -> None:
+        """Apply text chunks on the GUI thread while ignoring abandoned workers."""
+
+        if self.sender() is not self._thread or not fragment:
+            return
+        if self._stream_section is None:
+            self._stream_section = self._append_transcript("Agent", "", collapsed=False)
+        self._stream_parts.append(fragment)
+        self._stream_section.append_stream_text(fragment)
+        self.status_label.setText("正在生成回复…")
+        self.transcript.scroll_to_bottom()
+
+    def _finish_progress(self, content: str) -> None:
+        section = self._progress_section
+        self._progress_section = None
+        if section is not None:
+            self._update_transcript_section(section, content)
+            section.collapse()
+
+    def _finalize_stream(self, content: str | None = None) -> bool:
+        section = self._stream_section
+        self._stream_section = None
+        if section is None:
+            self._stream_parts.clear()
+            return False
+        final_text = content if content is not None else "".join(self._stream_parts)
+        self._stream_parts.clear()
+        self._update_transcript_section(section, final_text)
+        return True
 
     def _on_completed(self, response: object, error: str) -> None:
         thread = self.sender()
@@ -532,16 +667,20 @@ class AgentPanel(QWidget):
         self._thread = None
         self._set_running(False)
         if error:
+            self._finish_progress("模型请求失败")
+            self._finalize_stream()
             self.status_label.setText("请求失败")
             logger.warning("Agent model request failed")
             self._append_transcript("系统", error)
             return
+        self._finish_progress("模型响应已完成")
         calls = response.tool_calls
         assistant_message: dict[str, Any] = {"role": "assistant", "content": response.content or None}
         if calls:
             assistant_message["tool_calls"] = calls
         self.messages.append(assistant_message)
-        if response.content:
+        streamed = self._finalize_stream(response.content)
+        if response.content and not streamed:
             self._append_transcript("Agent", response.content)
         if not calls:
             self.status_label.setText("就绪")
@@ -550,17 +689,47 @@ class AgentPanel(QWidget):
             self._trim_history()
             return
         self._tool_rounds += 1
-        for call in calls:
-            result = self._run_tool(call)
-            self.messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": json.dumps(result, ensure_ascii=False)})
-        if self._tool_rounds >= MAX_TOOL_ROUNDS:
-            self._append_transcript("系统", "Agent 达到本轮工具调用上限，请继续发送消息。")
-            self.status_label.setText("就绪")
-            self._trim_history()
-            return
-        self._start_request()
+        self._pending_calls = calls
+        self._pending_call_index = 0
+        self._set_running(True)
+        self._begin_next_tool()
 
-    def _run_tool(self, call: dict[str, Any]) -> dict[str, Any]:
+    def _begin_next_tool(self) -> None:
+        """Show one active tool card before running its GUI-thread action."""
+
+        calls = self._pending_calls
+        if calls is None:
+            return
+        if self._pending_call_index >= len(calls):
+            self._pending_calls = None
+            self._active_tool_section = None
+            if self._tool_rounds >= MAX_TOOL_ROUNDS:
+                self._append_transcript("系统", "Agent 达到本轮工具调用上限，请继续发送消息。")
+                self.status_label.setText("就绪")
+                self._set_running(False)
+                self._trim_history()
+            else:
+                self._start_request()
+            return
+        call = calls[self._pending_call_index]
+        name = (call.get("function") or {}).get("name", "")
+        section = self._append_transcript("工具", f"正在执行 {name or '工具'}…", collapsed=False)
+        self._active_tool_section = section
+        self.status_label.setText(f"正在执行 {name or '工具'}…")
+        token = self._tool_sequence
+        QTimer.singleShot(20, lambda: self._complete_tool_step(token, call, section))
+
+    def _complete_tool_step(self, token: int, call: dict[str, Any], section: _CollapsibleSection) -> None:
+        if token != self._tool_sequence or self._pending_calls is None or section is not self._active_tool_section:
+            return
+        result = self._run_tool(call, section)
+        self.messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
+                              "content": json.dumps(result, ensure_ascii=False)})
+        self._pending_call_index += 1
+        self._active_tool_section = None
+        QTimer.singleShot(0, self._begin_next_tool)
+
+    def _run_tool(self, call: dict[str, Any], section: _CollapsibleSection) -> dict[str, Any]:
         function = call.get("function") or {}
         name = function.get("name", "")
         try:
@@ -570,7 +739,10 @@ class AgentPanel(QWidget):
             result = self.main_window.execute_agent_tool(name, arguments)
         except (json.JSONDecodeError, ValueError, KeyError, TypeError) as exc:
             result = {"error": str(exc)}
-        self._append_transcript("工具", f"{name}:\n```json\n{json.dumps(result, ensure_ascii=False, indent=2)}\n```")
+        self._update_transcript_section(
+            section, f"{name}:\n```json\n{json.dumps(result, ensure_ascii=False, indent=2)}\n```"
+        )
+        section.collapse()
         return result
 
     def _on_thread_finished(self) -> None:
@@ -580,11 +752,28 @@ class AgentPanel(QWidget):
         self._worker_threads = [item for item in self._worker_threads if item is not thread]
         thread.deleteLater()
 
-    def _append_transcript(self, speaker: str, content: str) -> None:
+    def _append_transcript(self, speaker: str, content: str,
+                           *, collapsed: bool | None = None) -> _CollapsibleSection:
         self._transcript_entries.append((speaker, content))
         self._trim_transcript()
-        self.transcript.add_section(_CollapsibleSection(speaker, content, collapsed=speaker in ("工具", "系统")))
+        section = _CollapsibleSection(
+            speaker, content,
+            collapsed=(speaker in ("工具", "系统")) if collapsed is None else collapsed,
+        )
+        self.transcript.add_section(section)
         self.transcript.scroll_to_bottom()
+        return section
+
+    def _update_transcript_section(self, section: _CollapsibleSection, content: str) -> None:
+        """Keep the visible card and retryable transcript in sync."""
+
+        try:
+            index = self.transcript._sections.index(section)
+        except ValueError:
+            return
+        speaker, _ = self._transcript_entries[index]
+        self._transcript_entries[index] = (speaker, content)
+        section.set_content(content)
 
     def _render_transcript(self) -> None:
         """Render the retained entries as collapsible sections.
