@@ -72,6 +72,12 @@ QPushButton#PinButton:checked { background: #ffe49b; color: #795700; }
 QPushButton#GroupActionButton { padding: 2px 5px; border-radius: 7px; }
 QScrollBar:vertical { width: 8px; background: transparent; }
 QScrollBar::handle:vertical { background: #d5d8e2; border-radius: 4px; min-height: 28px; }
+QWidget#CollapsibleHeader { background: #f0f1f5; border-radius: 6px; }
+QWidget#CollapsibleHeader:hover { background: #e4e5ed; }
+QLabel#CollapsibleChevron { font-size: 11px; color: #737a8c; }
+QLabel#CollapsibleSpeaker { font-size: 13px; font-weight: 600; color: #353b4b; }
+QLabel#CollapsibleSummary { font-size: 12px; color: #9499a8; }
+QTextBrowser#CollapsibleContent { background: #ffffff; border: none; border-radius: 0; padding: 6px 8px; }
 """
 
 DEFAULT_SHORTCUTS = {
@@ -569,6 +575,7 @@ class SettingsDialog(QDialog):
         self.agent_provider_edit.addItem("OpenAI", "openai")
         self.agent_provider_edit.addItem("Ollama", "ollama")
         self.agent_provider_edit.addItem("Gemini", "gemini")
+        self.agent_provider_edit.addItem("GLM", "glm")
         provider = settings.get("agent_provider", "openai")
         if provider not in PROVIDER_DEFAULTS:
             provider = "openai"
@@ -593,10 +600,11 @@ class SettingsDialog(QDialog):
         self.agent_provider_edit.currentIndexChanged.connect(self._update_agent_provider_defaults)
         self.agent_api_key_edit = QLineEdit()
         self.agent_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.agent_api_key_edit.setPlaceholderText("留空时读取 OPENAI_API_KEY 或 GEMINI_API_KEY")
+        self.agent_api_key_edit.setPlaceholderText("留空时读取 OPENAI_API_KEY / GEMINI_API_KEY / GLM_API_KEY")
         agent_form.addRow("API Key（本次运行）", self.agent_api_key_edit)
         tip = QLabel(
-            "API Key 只保存在本次运行内，不写入本地数据库。Gemini 使用 OpenAI 兼容接口。"
+            "API Key 只保存在本次运行内，不写入本地数据库。"
+            "Gemini 使用 OpenAI 兼容接口。GLM 使用智谱 AI 平台 OpenAI 兼容接口。"
             "Ollama 模型列表通过本机 /api/tags 获取，需要本地服务已启动。"
         )
         tip.setObjectName("Hint")

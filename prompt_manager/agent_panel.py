@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -100,6 +101,137 @@ class _FileDropLineEdit(QLineEdit):
             event.ignore()
 
 
+class _CollapsibleSection(QWidget):
+    """A single transcript entry with a clickable header that toggles content visibility.
+
+    Tool-call and system messages start collapsed; user and Agent messages
+    start expanded, matching the UX of DeepSeek Harness / Codex.
+    """
+
+    def __init__(
+        self,
+        speaker: str,
+        content: str,
+        collapsed: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._collapsed = collapsed
+        self._content_text = content
+        self._speaker = speaker
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # Header row: chevron + speaker label
+        self._header = QWidget()
+        self._header.setObjectName("CollapsibleHeader")
+        self._header.setCursor(Qt.CursorShape.PointingHandCursor)
+        header_layout = QHBoxLayout(self._header)
+        header_layout.setContentsMargins(6, 5, 6, 5)
+        header_layout.setSpacing(6)
+
+        self._chevron = QLabel()
+        self._chevron.setObjectName("CollapsibleChevron")
+        self._chevron.setFixedWidth(14)
+        self._chevron.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self._speaker_label = QLabel(speaker)
+        self._speaker_label.setObjectName("CollapsibleSpeaker")
+
+        # Summary preview for collapsed state
+        self._summary_label = QLabel()
+        self._summary_label.setObjectName("CollapsibleSummary")
+        self._summary_label.setWordWrap(False)
+
+        header_layout.addWidget(self._chevron)
+        header_layout.addWidget(self._speaker_label)
+        header_layout.addWidget(self._summary_label, 1)
+        root.addWidget(self._header)
+
+        # Content area: Markdown browser
+        self._content_browser = QTextBrowser()
+        self._content_browser.setObjectName("CollapsibleContent")
+        self._content_browser.setReadOnly(True)
+        self._content_browser.setOpenLinks(False)
+        self._content_browser.setOpenExternalLinks(False)
+        self._content_browser.setMarkdown(content)
+        # Size hint based on content length to avoid excessive vertical space
+        line_count = content.count("\n") + 1
+        preferred_height = min(max(line_count * 20 + 16, 40), 320)
+        self._content_browser.setFixedHeight(preferred_height)
+        root.addWidget(self._content_browser)
+
+        self._header.mousePressEvent = self._toggle  # type: ignore[assignment]
+
+        self._apply_collapse_state()
+
+    def _toggle(self, _event: Any = None) -> None:
+        """Toggle the collapsed/expanded state."""
+        self._collapsed = not self._collapsed
+        self._apply_collapse_state()
+
+    def _apply_collapse_state(self) -> None:
+        """Update chevron, content visibility and summary for current state."""
+        if self._collapsed:
+            self._chevron.setText("▶")
+            self._content_browser.setVisible(False)
+            # Show a short plain-text preview when collapsed
+            preview = self._content_text.replace("\n", " ").strip()
+            if len(preview) > 80:
+                preview = preview[:80] + "…"
+            self._summary_label.setText(preview)
+            self._summary_label.setVisible(True)
+        else:
+            self._chevron.setText("▼")
+            self._content_browser.setVisible(True)
+            self._summary_label.setVisible(False)
+
+    def expand(self) -> None:
+        """Force-expand this section (used when new content is appended)."""
+        if self._collapsed:
+            self._collapsed = False
+            self._apply_collapse_state()
+
+
+class _TranscriptContainer(QScrollArea):
+    """Scrollable container that holds collapsible transcript sections."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFrameShape(QScrollArea.Shape.NoFrame)
+
+        self._container = QWidget()
+        self._layout = QVBoxLayout(self._container)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(2)
+        self._layout.addStretch()
+        self.setWidget(self._container)
+
+        self._sections: list[_CollapsibleSection] = []
+
+    def clear_sections(self) -> None:
+        """Remove all sections."""
+        for section in self._sections:
+            section.setParent(None)
+            section.deleteLater()
+        self._sections.clear()
+
+    def add_section(self, section: _CollapsibleSection) -> None:
+        """Append a section before the trailing stretch."""
+        self._sections.append(section)
+        # Insert before the trailing stretch item
+        self._layout.insertWidget(self._layout.count() - 1, section)
+
+    def scroll_to_bottom(self) -> None:
+        """Scroll to the very bottom after content update."""
+        scrollbar = self.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+
 class AgentPanel(QWidget):
     """Provide embedded Markdown chat and bounded file and tool access."""
 
@@ -160,11 +292,7 @@ class AgentPanel(QWidget):
         self.clear_conversation_button.clicked.connect(self.clear_conversation)
         heading_row.addWidget(self.clear_conversation_button)
         conversation_layout.addLayout(heading_row)
-        self.transcript = QTextBrowser()
-        self.transcript.setReadOnly(True)
-        self.transcript.setOpenLinks(False)
-        self.transcript.setOpenExternalLinks(False)
-        self.transcript.setPlaceholderText("在这里描述你想对提示词执行的操作。")
+        self.transcript = _TranscriptContainer()
         conversation_layout.addWidget(self.transcript, 1)
         retry_row = QHBoxLayout()
         self.retry_button = QPushButton("重试")
@@ -402,7 +530,7 @@ class AgentPanel(QWidget):
         base_url = settings.get("agent_base_url", default_url).strip()
         model = settings.get("agent_model", default_model).strip()
         key = getattr(self.main_window, "_agent_api_key", "")
-        env_key = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY"}.get(provider)
+        env_key = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY", "glm": "GLM_API_KEY"}.get(provider)
         key = key or (os.environ.get(env_key, "") if env_key else "")
         thread = _CompletionThread(base_url, model, key, [SYSTEM_MESSAGE, *self.messages[-MAX_HISTORY_MESSAGES:]])
         self._thread = thread
@@ -477,12 +605,18 @@ class AgentPanel(QWidget):
         self._render_transcript()
 
     def _render_transcript(self) -> None:
-        """Render the retained entries as one Markdown document."""
+        """Render the retained entries as collapsible sections.
 
-        markdown = "\n\n---\n\n".join(f"### {speaker}\n\n{body}" for speaker, body in self._transcript_entries)
-        self.transcript.setMarkdown(markdown)
-        scrollbar = self.transcript.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        Tool-call and system messages are collapsed by default to keep the
+        conversation compact; user and Agent text messages are expanded.
+        """
+
+        self.transcript.clear_sections()
+        for speaker, content in self._transcript_entries:
+            collapsed = speaker in ("工具", "系统")
+            section = _CollapsibleSection(speaker, content, collapsed=collapsed)
+            self.transcript.add_section(section)
+        self.transcript.scroll_to_bottom()
 
     def _trim_transcript(self) -> None:
         """Bound the transcript while keeping the point a retry rewinds to."""

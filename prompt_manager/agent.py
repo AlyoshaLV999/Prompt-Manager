@@ -13,6 +13,7 @@ PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
     "openai": ("https://api.openai.com/v1", "gpt-4o-mini"),
     "ollama": ("http://localhost:11434/v1", "qwen2.5:7b"),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "gemini-2.0-flash"),
+    "glm": ("https://open.bigmodel.cn/api/paas/v4", "glm-4-flash"),
 }
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 OLLAMA_MODEL_LIST_TIMEOUT = 10.0
