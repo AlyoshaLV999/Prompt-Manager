@@ -13,7 +13,7 @@ Prompt Manager 是一个本地运行的 Markdown 提示词管理器，提供桌�
 - **两类条目**：`提示词预设` 用于完整提示词，`固定预设` 用于可被其他提示词复用的片段。
 - **分组与置顶**：为每个类别建立一级分组，支持分组折叠、重命名、删除，条目可置顶并拖拽排序。
 - **内联重命名**：双击导航栏中的条目标题即可直接改名。
-- **Markdown 编辑器**：标题高亮、按标题层级折叠段落、查找/替换、整行复制与剪切、整行上下移动、选区逐级扩展、引号/括号/反引号包裹。
+- **Markdown 编辑器**：接近 IDE 的语法高亮（标题、粗体/斜体/删除线、行内代码与围栏代码块、引用、有序/无序/任务列表、链接与图片、表格、分隔线、转义符），按标题层级折叠段落、查找/替换、整行复制与剪切、整行上下移动、选区逐级扩展、引号/括号/反引号包裹。
 - **占位符输入**：在提示词中使用 `=====REPLACE: 标题=====` 声明输入项，使用提示词时弹窗填写，输入值会被记忆以便下次复用。
 - **固定预设导入**：使用 `=====IMPORT: 名称=====` 引用固定预设，渲染时递归展开，并检测循环导入。
 - **导入自动补全**：在编辑器中输入导入标记时，可按名称或中文拼音首字母补全固定预设。
@@ -185,7 +185,7 @@ Agent 面板顶部的“备份数据库”按钮会在后台创建快照，保�
 python -m unittest discover -s tests -t .
 ```
 
-测试使用 Qt 的离屏（offscreen）平台运行，不会弹出窗口，覆盖导航列表的拖拽分组与拖拽排序行为。
+测试使用 Qt 的离屏（offscreen）平台运行，不会弹出窗口，覆盖导航列表的拖拽分组与拖拽排序行为，以及编辑器的 Markdown 语法高亮规则。
 
 ### 项目结构
 
@@ -196,7 +196,7 @@ prompt-manager/
 │   ├── __main__.py           # python -m prompt_manager 入口
 │   ├── app.py                # 应用入口、命令行参数、数据库初始化
 │   ├── ui.py                 # 主窗口、导航列表、分组管理、设置对话框、Agent 工具执行
-│   ├── editor.py             # Markdown 编辑器：高亮、折叠、查找替换、导入补全
+│   ├── editor.py             # Markdown 编辑器：语法高亮配色、折叠、查找替换、导入补全
 │   ├── agent.py              # OpenAI 兼容请求与受限工具定义
 │   ├── agent_panel.py        # 内嵌 Agent 对话面板与附件处理
 │   ├── service.py            # 业务用例：校验、渲染、分组、备份
@@ -226,7 +226,7 @@ Prompt Manager is a local Markdown prompt manager with a desktop GUI. It keeps y
 - **Two item kinds**: `prompt` for complete prompts, `fixed` for reusable fragments referenced by other prompts.
 - **Groups and pinning**: create first-level groups per kind, collapse, rename, or delete them, pin items, and reorder by drag and drop.
 - **Inline renaming**: double-click a title in the navigation list to rename it in place.
-- **Markdown editor**: heading highlighting, section folding by heading level, find and replace, whole-line copy and cut, line moving, selection expansion, and quote/bracket/backtick wrapping.
+- **Markdown editor**: IDE-like syntax colouring (headings, bold/italic/strikethrough, inline code and fenced code blocks, quotes, ordered/unordered/task lists, links and images, tables, rules, escapes), section folding by heading level, find and replace, whole-line copy and cut, line moving, selection expansion, and quote/bracket/backtick wrapping.
 - **Placeholder inputs**: declare inputs with `=====REPLACE: title=====`; values are collected in a dialog and remembered for next time.
 - **Fixed preset imports**: reference a fixed preset with `=====IMPORT: name=====`; imports are expanded recursively with cycle detection.
 - **Import completion**: typing an import marker completes fixed preset names by name or by Chinese pinyin initials.
@@ -398,7 +398,7 @@ The “备份数据库” button at the top of the Agent panel creates a snapsho
 python -m unittest discover -s tests -t .
 ```
 
-The tests run on Qt's offscreen platform, so no window opens. They cover drag grouping and drag reordering in the navigation list.
+The tests run on Qt's offscreen platform, so no window opens. They cover drag grouping and drag reordering in the navigation list, and the editor's Markdown syntax colouring.
 
 ### Project Structure
 
@@ -409,7 +409,7 @@ prompt-manager/
 │   ├── __main__.py           # python -m prompt_manager entry point
 │   ├── app.py                # Application entry, CLI options, database setup
 │   ├── ui.py                 # Main window, navigation list, groups, settings, Agent tool execution
-│   ├── editor.py             # Markdown editor: highlighting, folding, find/replace, import completion
+│   ├── editor.py             # Markdown editor: syntax colouring, folding, find/replace, import completion
 │   ├── agent.py              # OpenAI-compatible requests and bounded tool definitions
 │   ├── agent_panel.py        # Embedded Agent conversation panel and attachments
 │   ├── service.py            # Use cases: validation, rendering, grouping, backup
