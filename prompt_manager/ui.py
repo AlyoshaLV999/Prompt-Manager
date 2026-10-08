@@ -90,6 +90,7 @@ DEFAULT_SHORTCUTS = {
     "unfold_section_recursive": "Ctrl+Alt++",
     "expand_all": "Ctrl+Shift++",
     "collapse_all": "Ctrl+Shift+-",
+    "rename_row_item": "F2",
 }
 SHORTCUT_LABELS = {
     "insert_replace": "插入替换占位符",
@@ -107,6 +108,7 @@ SHORTCUT_LABELS = {
     "unfold_section_recursive": "递归展开当前段落",
     "expand_all": "展开全部段落",
     "collapse_all": "折叠全部段落",
+    "rename_row_item": "重命名条目",
 }
 DEFAULT_ITEM_NAME_MAX_LENGTH = 10
 DEFAULT_NEW_PROMPT_NAME = "新建提示词"
@@ -1008,6 +1010,7 @@ class MainWindow(QMainWindow):
             "insert_replace": lambda: self.insert_marker("replace"),
             "insert_import": lambda: self.insert_marker("import"),
             "settings": self.open_settings,
+            "rename_row_item": self._trigger_row_rename,
         }
         # Global actions belong to the window; the editor actions are bound once
         # per Markdown pane so that each of them only fires while that pane, or
@@ -1049,6 +1052,21 @@ class MainWindow(QMainWindow):
             "expand_all": editor.expand_all,
             "collapse_all": editor.collapse_all,
         }
+
+    def _trigger_row_rename(self) -> None:
+        """Start inline renaming of the selected navigation entry.
+
+        Bound to a shortcut, F2 by default, and equivalent to double-clicking
+        the entry's title.  Group rows and an empty selection are ignored,
+        because only prompt entries are renamed in place.
+        """
+
+        current_item = self.prompt_list.currentItem()
+        if current_item is None or current_item.data(ITEM_TYPE_ROLE) != ITEM_PROMPT:
+            return
+        row_widget = self.prompt_list.itemWidget(current_item)
+        if isinstance(row_widget, PromptListRow):
+            row_widget._begin_rename()
 
     def _copy_or_cut_editor_line(self, editor: MarkdownEditor, cut: bool) -> None:
         """Keep normal selected-text copy behavior and edit whole lines otherwise."""

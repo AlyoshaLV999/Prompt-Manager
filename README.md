@@ -12,7 +12,7 @@ Prompt Manager 是一个本地运行的 Markdown 提示词管理器，提供桌�
 
 - **两类条目**：`提示词预设` 用于完整提示词，`固定预设` 用于可被其他提示词复用的片段。
 - **分组与置顶**：为每个类别建立一级分组，支持分组折叠、重命名、删除，条目可置顶并拖拽排序。
-- **内联重命名**：双击导航栏中的条目标题即可直接改名。
+- **内联重命名**：双击导航栏中的条目标题，或选中条目后按 `F2`，即可直接改名。
 - **Markdown 编辑器**：接近 IDE 的语法高亮（标题、粗体/斜体/删除线、行内代码与围栏代码块、引用、有序/无序/任务列表、链接与图片、表格、分隔线、转义符），按标题层级折叠段落、查找/替换、整行复制与剪切、整行上下移动、选区逐级扩展、引号/括号/反引号包裹。
 - **占位符输入**：在提示词中使用 `=====REPLACE: 标题=====` 声明输入项，使用提示词时弹窗填写，输入值会被记忆以便下次复用。
 - **固定预设导入**：使用 `=====IMPORT: 名称=====` 引用固定预设，渲染时递归展开，并检测循环导入。
@@ -195,8 +195,9 @@ Agent 面板顶部的“备份数据库”按钮会在后台创建快照，保�
 | 递归展开当前段落 | `Ctrl+Alt++` |
 | 展开全部段落 | `Ctrl+Shift++` |
 | 折叠全部段落 | `Ctrl+Shift+-` |
+| 重命名条目 | `F2` |
 
-编辑器快捷键仅在内容编辑区或临时文本区获得焦点时生效；格式工具栏始终作用于最近获得焦点的那个编辑区，所有快捷键都可以在设置中重新绑定。
+编辑器快捷键仅在内容编辑区或临时文本区获得焦点时生效；格式工具栏始终作用于最近获得焦点的那个编辑区，所有快捷键都可以在设置中重新绑定。“重命名条目”作用于导航栏中当前选中的条目（等同双击条目标题，分组行不受影响）。
 
 #### 数据备份
 
@@ -249,7 +250,7 @@ Prompt Manager is a local Markdown prompt manager with a desktop GUI. It keeps y
 
 - **Two item kinds**: `prompt` for complete prompts, `fixed` for reusable fragments referenced by other prompts.
 - **Groups and pinning**: create first-level groups per kind, collapse, rename, or delete them, pin items, and reorder by drag and drop.
-- **Inline renaming**: double-click a title in the navigation list to rename it in place.
+- **Inline renaming**: double-click a title in the navigation list, or press `F2` with an entry selected, to rename it in place.
 - **Markdown editor**: IDE-like syntax colouring (headings, bold/italic/strikethrough, inline code and fenced code blocks, quotes, ordered/unordered/task lists, links and images, tables, rules, escapes), section folding by heading level, find and replace, whole-line copy and cut, line moving, selection expansion, and quote/bracket/backtick wrapping.
 - **Placeholder inputs**: declare inputs with `=====REPLACE: title=====`; values are collected in a dialog and remembered for next time.
 - **Fixed preset imports**: reference a fixed preset with `=====IMPORT: name=====`; imports are expanded recursively with cycle detection.
@@ -416,8 +417,9 @@ Conversation controls on the panel:
 | Unfold current section recursively | `Ctrl+Alt++` |
 | Expand all sections | `Ctrl+Shift++` |
 | Collapse all sections | `Ctrl+Shift+-` |
+| Rename entry | `F2` |
 
-Editor shortcuts only fire while the prompt editor or the temporary text editor has focus; the formatting toolbar always acts on the Markdown editor that last had focus, and every shortcut can be rebound in settings.
+Editor shortcuts only fire while the prompt editor or the temporary text editor has focus; the formatting toolbar always acts on the Markdown editor that last had focus, and every shortcut can be rebound in settings. “Rename entry” acts on the entry currently selected in the navigation list, exactly like double-clicking its title; group rows are unaffected.
 
 #### Database Backup and Restore
 
