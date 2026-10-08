@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from .editor import MarkdownEditor
 from .agent import PROVIDER_DEFAULTS, AgentRequestError, fetch_ollama_models
 from .agent_panel import AgentPanel
-from .database_maintenance import DatabaseTaskThread, RestoreDatabaseDialog
+from .database_maintenance import AgentBackupSession, DatabaseTaskThread, RestoreDatabaseDialog
 from .models import Prompt
 from .service import PromptService, ValidationError
 from .storage import StorageError
@@ -702,6 +702,9 @@ class MainWindow(QMainWindow):
     def __init__(self, service: PromptService) -> None:
         super().__init__()
         self.service = service
+        # Safety copies taken before every Agent reply; they live for this run
+        # only and are removed again when the window closes.
+        self._agent_backups = AgentBackupSession(service)
         self.current_prompt_id: int | None = None
         self.current_kind = "prompt"
         self._collapsed_group_ids: dict[int, bool] = {}
@@ -1615,6 +1618,29 @@ class MainWindow(QMainWindow):
         if thread is not None:
             thread.deleteLater()
 
+    def capture_agent_backup(self) -> None:
+        """Snapshot the database before the Agent generates a reply.
+
+        The snapshot is the way back from a tool call that damaged stored
+        prompts.  It is removed again when the window closes, so it only ever
+        covers the run that created it; a failure is reported without stopping
+        the generation, which would otherwise make the Agent unusable whenever
+        the backup folder is not writable.
+        """
+
+        try:
+            backup_path = self._agent_backups.capture()
+        except StorageError as exc:
+            logger.warning("Agent backup failed: %s", exc)
+            self.statusBar().showMessage(f"Agent 自动备份失败，本次生成没有可回滚的备份：{exc}", 6000)
+            return
+        if self._agent_backups.count == 1:
+            self.statusBar().showMessage(
+                f"本次运行已开启 Agent 自动备份（{backup_path.parent.name}/{backup_path.name}），关闭程序时会清理",
+                5000,
+            )
+        logger.debug("Agent snapshot created: %s", backup_path)
+
     def _refresh_after_database_restore(self) -> None:
         """Reload every view that reads from the restored database."""
 
@@ -1897,6 +1923,7 @@ class MainWindow(QMainWindow):
         if self._database_thread is not None and self._database_thread.isRunning():
             self._database_thread.wait()
         self.agent_panel.shutdown()
+        self._agent_backups.discard()
         self._autosave_timer.stop()
         self._temporary_autosave_timer.stop()
         self._auto_save()

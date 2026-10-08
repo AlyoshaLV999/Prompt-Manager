@@ -19,6 +19,7 @@ Prompt Manager 是一个本地运行的 Markdown 提示词管理器，提供桌�
 - **导入自动补全**：在编辑器中输入导入标记时，可按名称或中文拼音首字母补全固定预设。
 - **临时文本面板**：一个持久保存的临时记录区，使用与内容编辑区相同的 Markdown 编辑器（语法高亮、折叠、查找替换与整行操作），输入后自动写入本地数据库。
 - **内置 Agent 面板**：通过 OpenAI 兼容接口与模型对话，模型可调用受限工具直接读取和管理本机的提示词与分组。生成过程中“发送”会变成“停止”，可以随时中断；每次回复结束后都能用“重试”让模型重新生成，也可以一键“清空对话”完全重置模型记忆。
+- **Agent 操作自动备份**：每次生成回复前都会自动为数据库留一份带 `agent` 标记的快照，万一 Agent 改坏了数据，可以在同一次运行中用“恢复数据库”回退；这些快照只服务于本次运行，关闭程序时会自动清除。
 - **附件引用**：Agent 面板支持拖拽或选择本地文本文件，作为对话上下文发送。
 - **数据库备份与恢复**：一键创建经过完整性校验的 SQLite 快照，保存到按日期命名的子目录；也可以在下拉框中选中任一快照覆盖当前数据库，恢复后界面立即刷新。
 - **可自定义快捷键**：所有编辑器与全局快捷键都可以在设置中查看和修改。
@@ -163,11 +164,17 @@ Agent 的 API Key 只在本次运行内保留，不会写入本地数据库。Ol
 
 Agent 面板顶部的“备份数据库”按钮会在后台创建快照，保存到数据目录下以日期命名的子目录中，例如 `25-01-01/prompts.sqlite3`。同一天的重复备份会原子替换当天已有的快照。
 
-“恢复数据库”按钮会打开一个下拉框，按日期从新到旧列出所有可用的快照：
+“恢复数据库”按钮会打开一个下拉框，按时间从新到旧列出所有可用的快照：
 
 - 选中后点击“确定”即可用该快照替换当前数据库，恢复过程中会校验快照完整性，并在旧版本的快照上自动补齐数据库结构。
 - 恢复会覆盖当前的提示词、分组、设置与临时文本，且无法撤销，建议先备份当前数据。
 - 恢复完成后导航列表、内容编辑区与临时文本会自动重新加载。
+
+此外，**每次 Agent 生成回复前都会自动备份一次数据库**，文件名形如 `26-10-08/agent-143012-1.sqlite3`：
+
+- 文件名的 `agent` 前缀与本次运行的时间戳让这些快照与手动备份、其他运行的备份区分开；下拉框里它们会标注“Agent 自动备份 #N”，方便区分同一分钟内产生的多份快照。
+- 它们的作用是在**同一次运行内**给用户一个补救机会：如果 Agent 的工具调用改坏了数据，在恢复下拉框里选中该次运行编号最小的快照（`#1` 是 Agent 动手之前的状态）即可完全回退；选中间某一份则只回退到那一步之前。
+- 这些快照不占用长期空间——**关闭程序时会自动删除本次运行生成的全部 Agent 自动备份**，手动备份不受影响。若程序异常退出（而非正常关闭），残留的 Agent 备份会被保留下来，以便下次启动后仍能手动恢复。
 
 #### 默认快捷键
 
@@ -249,6 +256,7 @@ Prompt Manager is a local Markdown prompt manager with a desktop GUI. It keeps y
 - **Import completion**: typing an import marker completes fixed preset names by name or by Chinese pinyin initials.
 - **Temporary text panel**: a persistent scratch area that uses the same Markdown editor as the prompt pane (syntax colouring, folding, find and replace, whole-line actions) and autosaves into the local database.
 - **Built-in Agent panel**: chat with an OpenAI-compatible model that can call a bounded tool set to read and manage local prompts and groups. The send button turns into a stop button while the model is working, every finished reply offers a retry action, and one click clears the whole conversation and the model's memory of it.
+- **Automatic Agent snapshots**: a database snapshot tagged with `agent` is taken before every generated reply, so an Agent mistake can be undone from the restore dialog during the same run. Those snapshots only serve the run that created them and are deleted when the application closes.
 - **File attachments**: drag or pick local text files in the Agent panel to send them as conversation context.
 - **Database backup and restore**: create an integrity-checked SQLite snapshot in a date-named subdirectory, or pick any snapshot from a dropdown to replace the live database and refresh the window in place.
 - **Configurable shortcuts**: every global and editor shortcut can be viewed and rebound in settings.
@@ -420,6 +428,12 @@ The “恢复数据库” button opens a dropdown listing every available snapsh
 - Choosing one and confirming replaces the live database with it. The snapshot is integrity-checked before it is applied, and snapshots written by an older release have their schema upgraded during the restore.
 - Restoring overwrites the current prompts, groups, settings, and temporary text, and cannot be undone, so back up the current data first.
 - Once the restore finishes, the navigation list, the content editor, and the temporary text are reloaded automatically.
+
+On top of that, **a database snapshot is taken automatically before every Agent reply**, named like `26-10-08/agent-143012-1.sqlite3`:
+
+- The `agent` prefix and the timestamp of the run keep those files apart from the manual backups and from other runs. The restore dropdown marks them “Agent 自动备份 #N”, which tells apart the snapshots a single minute can produce.
+- They exist to offer a way back **inside the same run**: when a tool call damaged stored data, pick the lowest-numbered snapshot of that run in the restore dialog (`#1` predates every Agent change) to roll the whole Agent turn back, or an intermediate one to stop at an earlier step.
+- They cost no long-term space — **closing the application deletes every Agent snapshot the run created**, and leaves manual backups untouched. If the application exits abnormally instead of closing, the leftover snapshots are kept so they can still be restored after the next start.
 
 ### Running the Tests
 

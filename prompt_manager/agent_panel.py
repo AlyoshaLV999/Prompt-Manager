@@ -115,6 +115,9 @@ class AgentPanel(QWidget):
         self._tool_rounds = 0
         self._attachments: list[Path] = []
         self._transcript_entries: list[tuple[str, str]] = []
+        # Set once the window starts closing: no further request may start,
+        # because its safety snapshot would outlive the cleanup that follows.
+        self._closing = False
         # State right after the last user message; a retry rewinds both the
         # request history and the transcript to that point before regenerating.
         self._retry_message_count: int | None = None
@@ -209,6 +212,7 @@ class AgentPanel(QWidget):
     def shutdown(self) -> None:
         """Stop generation and wait briefly for the detached workers."""
 
+        self._closing = True
         self.stop_generation()
         deadline = time.monotonic() + WORKER_SHUTDOWN_WAIT_SECONDS
         for thread in list(self._worker_threads):
@@ -385,6 +389,11 @@ class AgentPanel(QWidget):
         self.retry_button.setVisible(self._retry_message_count is not None and self._thread is None)
 
     def _start_request(self) -> None:
+        if self._closing:
+            return
+        # Snapshot the database before asking the model: the reply may call
+        # tools that rewrite stored prompts, and this snapshot is the way back.
+        self.main_window.capture_agent_backup()
         settings = self.main_window.service.settings()
         provider = settings.get("agent_provider", "openai")
         from .agent import PROVIDER_DEFAULTS

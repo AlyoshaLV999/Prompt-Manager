@@ -1,7 +1,9 @@
-"""Database snapshot maintenance: the background worker and the restore dialog."""
+"""Database snapshot maintenance: the background worker, the restore dialog,
+and the per-run safety copies taken for the Agent."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +19,55 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .storage import StorageError
+from .service import PromptService
+from .storage import AGENT_BACKUP_STAMP_FORMAT, StorageError, agent_backup_sequence, is_agent_backup
+
+logger = logging.getLogger(__name__)
+
+
+class AgentBackupSession:
+    """Track the Agent safety copies of one program run.
+
+    An Agent reply may call tools that rewrite stored prompts, so one snapshot
+    is taken before each generated reply.  The snapshots are tagged with the
+    Agent marker and the moment this run started, and they are deleted again
+    when the run ends: they are meant to undo an Agent mistake inside the same
+    session, not to accumulate on disk as long-term backups.
+    """
+
+    def __init__(self, service: PromptService) -> None:
+        self._service = service
+        self._stamp = datetime.now().strftime(AGENT_BACKUP_STAMP_FORMAT)
+        self._paths: list[Path] = []
+
+    @property
+    def count(self) -> int:
+        """Return how many snapshots this session has taken."""
+
+        return len(self._paths)
+
+    def capture(self) -> Path:
+        """Take one tagged snapshot and remember it for the session cleanup.
+
+        :return: Path to the completed snapshot.
+        :raises StorageError: If the snapshot cannot be created or verified.
+        """
+
+        sequence = len(self._paths) + 1
+        path = self._service.backup_agent_database(self._stamp, sequence)
+        self._paths.append(path)
+        return path
+
+    def discard(self) -> None:
+        """Delete every snapshot this session created and forget them."""
+
+        paths, self._paths = self._paths, []
+        remaining = self._service.remove_database_backups(paths)
+        if remaining:
+            logger.warning(
+                "Failed to remove %d Agent snapshot(s), for example %s",
+                len(remaining), remaining[0],
+            )
 
 
 class DatabaseTaskThread(QThread):
@@ -57,16 +107,21 @@ def format_backup_label(path: Path) -> str:
     """Return a user-readable label for one snapshot database.
 
     :param path: Snapshot file inside its date-named backup folder.
-    :return: Creation time and file size, falling back to the folder and file
-        name when the file metadata cannot be read.
+    :return: Creation time, file size, and for an Agent snapshot the number it
+        was given inside its session, falling back to the folder and file name
+        when the file metadata cannot be read.
     """
 
+    marker = ""
+    if is_agent_backup(path):
+        sequence = agent_backup_sequence(path)
+        marker = "，Agent 自动备份" if sequence is None else f"，Agent 自动备份 #{sequence}"
     try:
         stat = path.stat()
     except OSError:
-        return f"{path.parent.name} / {path.name}"
+        return f"{path.parent.name} / {path.name}{marker}"
     created = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M")
-    return f"{created}（{format_byte_size(stat.st_size)}）"
+    return f"{created}（{format_byte_size(stat.st_size)}{marker}）"
 
 
 class RestoreDatabaseDialog(QDialog):
