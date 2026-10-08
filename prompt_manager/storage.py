@@ -11,6 +11,20 @@ from uuid import uuid4
 
 from .models import Prompt, PromptGroup
 
+# Snapshots written by :meth:`PromptRepository.backup_database` live in one
+# folder per day.  The folder name is both what identifies a backup directory
+# and what orders the list of restorable snapshots.
+BACKUP_DIRECTORY_FORMAT = "%y-%m-%d"
+
+
+def _backup_day(directory_name: str) -> datetime | None:
+    """Return the snapshot date encoded in a backup folder name, if any."""
+
+    try:
+        return datetime.strptime(directory_name, BACKUP_DIRECTORY_FORMAT)
+    except ValueError:
+        return None
+
 
 def utc_now() -> str:
     """Return a sortable UTC timestamp in ISO-8601 format."""
@@ -462,7 +476,7 @@ class PromptRepository:
         :raises StorageError: If the snapshot cannot be created or verified.
         """
 
-        backup_directory = self.database_path.parent / datetime.now().strftime("%y-%m-%d")
+        backup_directory = self.database_path.parent / datetime.now().strftime(BACKUP_DIRECTORY_FORMAT)
         destination = backup_directory / self.database_path.name
         temporary_path = backup_directory / f".{self.database_path.name}.backup-{uuid4().hex}.tmp"
         source_connection: sqlite3.Connection | None = None
@@ -493,6 +507,65 @@ class PromptRepository:
             except OSError as exc:
                 raise StorageError(f"无法清理未完成的数据库备份: {temporary_path}") from exc
 
+    def list_backups(self) -> list[Path]:
+        """Return the restorable snapshots of this database, newest day first.
+
+        Only the date-named folders this application writes are considered, so
+        unrelated files in the data directory can never be offered as a backup.
+
+        :return: Snapshot paths; empty when no backup has been created yet.
+        :raises StorageError: If the data directory itself cannot be listed.
+        """
+
+        data_directory = self.database_path.parent
+        try:
+            entries = list(data_directory.iterdir())
+        except OSError as exc:
+            raise StorageError(f"无法读取数据库备份目录: {data_directory}") from exc
+        backups: list[tuple[datetime, Path]] = []
+        for entry in entries:
+            if not entry.is_dir():
+                continue
+            day = _backup_day(entry.name)
+            if day is None:
+                continue
+            candidate = entry / self.database_path.name
+            if candidate.is_file():
+                backups.append((day, candidate))
+        backups.sort(key=lambda item: item[0], reverse=True)
+        return [path for _, path in backups]
+
+    def restore_database(self, backup_path: Path) -> Path:
+        """Replace the live database content with a verified snapshot.
+
+        The snapshot is copied through SQLite's online backup API, so the
+        active connection stays usable, committed WAL data is included, and a
+        failed copy leaves the previous content in place.  The schema is then
+        brought up to the current version, which keeps snapshots written by an
+        older release restorable.
+
+        :param backup_path: Snapshot created by :meth:`backup_database`.
+        :return: The snapshot path that was restored.
+        :raises StorageError: If the snapshot is missing, corrupt, outside the
+            data directory, or cannot be applied to the live database.
+        """
+
+        source_path = self._validated_backup_path(backup_path)
+        if not _contains_prompt_schema(source_path):
+            raise StorageError(f"备份文件不是有效的提示词数据库: {source_path.name}")
+        source_connection: sqlite3.Connection | None = None
+        try:
+            source_connection = _readonly_connection(source_path)
+            with self._lock:
+                source_connection.backup(self.connection, pages=1_000)
+                self._initialize_schema()
+        except (OSError, sqlite3.Error) as exc:
+            raise StorageError(f"无法从备份恢复数据库: {source_path}") from exc
+        finally:
+            if source_connection is not None:
+                source_connection.close()
+        return source_path
+
     def close(self) -> None:
         """Close the SQLite connection; safe to call more than once."""
 
@@ -500,6 +573,18 @@ class PromptRepository:
             if self._connection is not None:
                 self._connection.close()
                 self._connection = None
+
+    def _validated_backup_path(self, backup_path: Path) -> Path:
+        """Return the resolved snapshot path, rejecting unsafe restores."""
+
+        resolved = backup_path.expanduser().resolve()
+        if resolved == self.database_path.expanduser().resolve():
+            raise StorageError("不能把当前数据库当作备份恢复")
+        if not resolved.is_file():
+            raise StorageError(f"备份文件不存在: {backup_path}")
+        if self.database_path.parent.expanduser().resolve() not in resolved.parents:
+            raise StorageError(f"备份文件不在数据目录内: {backup_path}")
+        return resolved
 
     @staticmethod
     def _row_to_prompt(row: sqlite3.Row) -> Prompt:

@@ -199,6 +199,21 @@ class PromptService:
 
         return self.repository.backup_database()
 
+    def list_database_backups(self) -> list[Path]:
+        """Return the existing database snapshots, newest day first."""
+
+        return self.repository.list_backups()
+
+    def restore_database(self, backup_path: Path) -> Path:
+        """Replace the active database with a verified snapshot.
+
+        :param backup_path: Snapshot returned by :meth:`list_database_backups`.
+        :return: The snapshot path that was restored.
+        :raises StorageError: If the snapshot cannot be applied.
+        """
+
+        return self.repository.restore_database(backup_path)
+
     def save_settings(self, settings: Mapping[str, str]) -> None:
         """Persist UI settings."""
 

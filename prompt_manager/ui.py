@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 from .editor import MarkdownEditor
 from .agent import PROVIDER_DEFAULTS, AgentRequestError, fetch_ollama_models
 from .agent_panel import AgentPanel
+from .database_maintenance import DatabaseTaskThread, RestoreDatabaseDialog
 from .models import Prompt
 from .service import PromptService, ValidationError
 from .storage import StorageError
@@ -117,24 +118,6 @@ ITEM_PROMPT = "prompt"
 ITEM_GROUP = "group"
 ITEM_SECTION = "section"
 logger = logging.getLogger(__name__)
-
-
-class _DatabaseBackupThread(QThread):
-    """Create an SQLite snapshot away from the GUI thread."""
-
-    completed = Signal(object, str)
-
-    def __init__(self, service: PromptService) -> None:
-        super().__init__()
-        self.service = service
-
-    def run(self) -> None:
-        try:
-            destination = self.service.backup_database()
-        except StorageError as exc:
-            self.completed.emit(None, str(exc))
-        else:
-            self.completed.emit(destination, "")
 
 
 class _ModelFetchThread(QThread):
@@ -572,7 +555,7 @@ class SettingsDialog(QDialog):
         self.item_name_length_edit.setSuffix(" 个字符")
         self.item_name_length_edit.setToolTip("导航栏中条目和分组名称超过此长度时显示省略号")
         form.addRow("名称显示长度", self.item_name_length_edit)
-        shortcuts_tip = QLabel("编辑器快捷键仅在编辑内容区域获得焦点时生效。")
+        shortcuts_tip = QLabel("编辑器快捷键在内容编辑区或临时文本区获得焦点时生效。")
         shortcuts_tip.setObjectName("Hint")
         shortcuts_tip.setWordWrap(True)
         form.addRow(shortcuts_tip)
@@ -758,7 +741,7 @@ class MainWindow(QMainWindow):
         self.resize(1260, 820)
         self.setStyleSheet(APP_STYLESHEET)
         self._build_ui()
-        self._backup_thread: _DatabaseBackupThread | None = None
+        self._database_thread: DatabaseTaskThread | None = None
         self._install_shortcuts()
         self.refresh_prompt_list()
         # Application-level filter is required because the double Shift
@@ -1551,14 +1534,63 @@ class MainWindow(QMainWindow):
     def start_database_backup(self) -> None:
         """Back up the live database without blocking the interface."""
 
-        if self._backup_thread is not None:
+        if self._database_thread is not None:
             return
-        self.agent_panel.backup_button.setEnabled(False)
+        self.agent_panel.set_database_actions_enabled(False)
         self.agent_panel.status_label.setText("正在备份数据库…")
-        self._backup_thread = _DatabaseBackupThread(self.service)
-        self._backup_thread.completed.connect(self._on_database_backup_completed)
-        self._backup_thread.finished.connect(self._on_database_backup_thread_finished)
-        self._backup_thread.start()
+        self._database_thread = DatabaseTaskThread(self.service.backup_database)
+        self._database_thread.completed.connect(self._on_database_backup_completed)
+        self._database_thread.finished.connect(self._on_database_task_finished)
+        self._database_thread.start()
+
+    def start_database_restore(self) -> None:
+        """Replace the live database with a snapshot chosen by the user.
+
+        The snapshot is applied on the GUI thread because SQLite's online backup
+        API runs on the connection this window already owns, and that connection
+        may only be used from the thread that created it.  Copying a local
+        snapshot is quick, and the wait cursor reports the operation while it
+        runs.
+        """
+
+        if self._database_thread is not None:
+            return
+        try:
+            backups = self.service.list_database_backups()
+        except StorageError as exc:
+            self._show_error(str(exc))
+            return
+        if not backups:
+            message = "没有可用的数据库备份，请先备份数据库"
+            self.agent_panel.status_label.setText(message)
+            self.statusBar().showMessage(message, 4000)
+            return
+        dialog = RestoreDatabaseDialog(backups, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        backup_path = dialog.selected_backup()
+        if backup_path is None:
+            return
+        # Debounced writes still in flight belong to the database being
+        # replaced; letting them fire afterwards would undo the restore.
+        self._autosave_timer.stop()
+        self._temporary_autosave_timer.stop()
+        self.agent_panel.set_database_actions_enabled(False)
+        self.agent_panel.status_label.setText(f"正在恢复 {backup_path.parent.name} 的备份…")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            restored = self.service.restore_database(backup_path)
+        except StorageError as exc:
+            logger.warning("Database restore failed: %s", exc)
+            message = f"数据库恢复失败：{exc}"
+            self.agent_panel.status_label.setText(message)
+            self.statusBar().showMessage(message, 6000)
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+            self.agent_panel.set_database_actions_enabled(True)
+        self.agent_panel.status_label.setText(f"已从 {restored.parent.name} 的备份恢复数据库")
+        self._refresh_after_database_restore()
 
     def _on_database_backup_completed(self, destination: object, error: str) -> None:
         if error:
@@ -1576,12 +1608,31 @@ class MainWindow(QMainWindow):
         self.agent_panel.status_label.setText(message)
         self.statusBar().showMessage(f"数据库已备份到：{backup_path}", 6000)
 
-    def _on_database_backup_thread_finished(self) -> None:
+    def _on_database_task_finished(self) -> None:
         thread = self.sender()
-        self._backup_thread = None
-        self.agent_panel.backup_button.setEnabled(True)
+        self._database_thread = None
+        self.agent_panel.set_database_actions_enabled(True)
         if thread is not None:
             thread.deleteLater()
+
+    def _refresh_after_database_restore(self) -> None:
+        """Reload every view that reads from the restored database."""
+
+        settings = self.service.settings()
+        self.item_name_max_length = self._read_item_name_max_length(settings)
+        self._loading_temporary = True
+        try:
+            self.temporary_text_edit.setPlainText(settings.get("temporary_text", ""))
+        finally:
+            self._loading_temporary = False
+        self._install_shortcuts()
+        # The entry that was open may not exist in the restored database, and
+        # the editor must never keep showing pre-restore text that autosave
+        # could later write back over the restored content.
+        selected = self.current_prompt_id
+        self._clear_editor()
+        self.refresh_prompt_list(select_id=selected)
+        self.statusBar().showMessage("数据库已恢复，界面已刷新", 4000)
 
     def execute_agent_tool(self, name: str, arguments: dict[str, object]) -> dict[str, object]:
         """Run one allow-listed Agent action on the GUI thread.
@@ -1843,8 +1894,9 @@ class MainWindow(QMainWindow):
         application = QApplication.instance()
         if application is not None:
             application.removeEventFilter(self)
-        if self._backup_thread is not None and self._backup_thread.isRunning():
-            self._backup_thread.wait()
+        if self._database_thread is not None and self._database_thread.isRunning():
+            self._database_thread.wait()
+        self.agent_panel.shutdown()
         self._autosave_timer.stop()
         self._temporary_autosave_timer.stop()
         self._auto_save()

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -27,9 +28,13 @@ from .agent import AgentRequestError, request_completion
 logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 8
 MAX_HISTORY_MESSAGES = 40
+MAX_TRANSCRIPT_ENTRIES = 200
 MAX_ATTACHMENT_BYTES = 1024 * 1024
 MAX_TOTAL_ATTACHMENT_BYTES = 4 * 1024 * 1024
 MAX_ATTACHMENT_COUNT = MAX_TOTAL_ATTACHMENT_BYTES // MAX_ATTACHMENT_BYTES
+# A stopped request cannot be interrupted portably, so closing the window waits
+# briefly for the detached workers instead of destroying a running thread.
+WORKER_SHUTDOWN_WAIT_SECONDS = 3.0
 SUPPORTED_ATTACHMENT_EXTENSIONS = frozenset({
     ".md", ".markdown", ".py", ".txt", ".yaml", ".yml", ".json",
     ".html", ".htm", ".css", ".js", ".ts", ".toml", ".ini",
@@ -103,9 +108,17 @@ class AgentPanel(QWidget):
         self.main_window = main_window
         self.messages: list[dict[str, Any]] = []
         self._thread: _CompletionThread | None = None
+        # Every worker that is still running, including the ones abandoned by
+        # "停止".  They must stay referenced until they finish, otherwise the
+        # Qt thread object would be destroyed while still running.
+        self._worker_threads: list[_CompletionThread] = []
         self._tool_rounds = 0
         self._attachments: list[Path] = []
         self._transcript_entries: list[tuple[str, str]] = []
+        # State right after the last user message; a retry rewinds both the
+        # request history and the transcript to that point before regenerating.
+        self._retry_message_count: int | None = None
+        self._retry_transcript_count: int | None = None
         self.setObjectName("AgentPanel")
         self._build_ui()
 
@@ -120,8 +133,13 @@ class AgentPanel(QWidget):
         title.setStyleSheet("font-size: 18px; font-weight: 700;")
         header_layout.addWidget(title, 1)
         self.backup_button = QPushButton("备份数据库")
+        self.backup_button.setToolTip("把当前数据库完整备份到数据目录中按日期命名的文件夹")
         self.backup_button.clicked.connect(self.main_window.start_database_backup)
         header_layout.addWidget(self.backup_button)
+        self.restore_button = QPushButton("恢复数据库")
+        self.restore_button.setToolTip("从已有备份中选择一个，覆盖当前数据库并刷新界面")
+        self.restore_button.clicked.connect(self.main_window.start_database_restore)
+        header_layout.addWidget(self.restore_button)
         layout.addWidget(header)
 
         panel = QWidget()
@@ -129,16 +147,30 @@ class AgentPanel(QWidget):
         conversation_layout = QVBoxLayout(panel)
         conversation_layout.setContentsMargins(12, 12, 12, 12)
         conversation_layout.setSpacing(10)
+        heading_row = QHBoxLayout()
         heading = QLabel("Agent 可以读取和管理本地提示词，也可以引用附件文件")
         heading.setObjectName("Meta")
         heading.setWordWrap(True)
-        conversation_layout.addWidget(heading)
+        heading_row.addWidget(heading, 1)
+        self.clear_conversation_button = QPushButton("清空对话")
+        self.clear_conversation_button.setToolTip("清除全部对话记录与待发送附件，重置 Agent 的记忆")
+        self.clear_conversation_button.clicked.connect(self.clear_conversation)
+        heading_row.addWidget(self.clear_conversation_button)
+        conversation_layout.addLayout(heading_row)
         self.transcript = QTextBrowser()
         self.transcript.setReadOnly(True)
         self.transcript.setOpenLinks(False)
         self.transcript.setOpenExternalLinks(False)
         self.transcript.setPlaceholderText("在这里描述你想对提示词执行的操作。")
         conversation_layout.addWidget(self.transcript, 1)
+        retry_row = QHBoxLayout()
+        self.retry_button = QPushButton("重试")
+        self.retry_button.setToolTip("丢弃上一条回复，让 Agent 重新生成")
+        self.retry_button.clicked.connect(self.retry_last_message)
+        self.retry_button.setVisible(False)
+        retry_row.addStretch(1)
+        retry_row.addWidget(self.retry_button)
+        conversation_layout.addLayout(retry_row)
         self.status_label = QLabel("就绪")
         self.status_label.setObjectName("Meta")
         conversation_layout.addWidget(self.status_label)
@@ -157,7 +189,8 @@ class AgentPanel(QWidget):
         self.clear_attachments_button.clicked.connect(self._clear_attachments)
         self.clear_attachments_button.setVisible(False)
         self.send_button = QPushButton("发送")
-        self.send_button.clicked.connect(self.send_message)
+        self.send_button.setToolTip("发送消息（Enter）")
+        self.send_button.clicked.connect(self._on_primary_button_clicked)
         row.addWidget(self.attach_button)
         row.addWidget(self.input_edit, 1)
         row.addWidget(self.clear_attachments_button)
@@ -166,6 +199,23 @@ class AgentPanel(QWidget):
         layout.addWidget(panel, 1)
         self.setMinimumWidth(300)
         self.setMaximumWidth(460)
+
+    def set_database_actions_enabled(self, enabled: bool) -> None:
+        """Enable or disable both snapshot actions while one of them runs."""
+
+        self.backup_button.setEnabled(enabled)
+        self.restore_button.setEnabled(enabled)
+
+    def shutdown(self) -> None:
+        """Stop generation and wait briefly for the detached workers."""
+
+        self.stop_generation()
+        deadline = time.monotonic() + WORKER_SHUTDOWN_WAIT_SECONDS
+        for thread in list(self._worker_threads):
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0 or not thread.wait(remaining_ms):
+                logger.warning("An Agent request was still running while the window closed")
+                break
 
     def _choose_attachments(self) -> None:
         file_filter = "支持的文本文件 (" + " ".join(
@@ -238,6 +288,14 @@ class AgentPanel(QWidget):
             pieces.append(f"文件：{path.name}\n{fence}\n{content}\n{fence}")
         return "\n\n".join(pieces)
 
+    def _on_primary_button_clicked(self) -> None:
+        """Send the typed message, or stop the generation that is running."""
+
+        if self._thread is not None:
+            self.stop_generation()
+        else:
+            self.send_message()
+
     def send_message(self) -> None:
         """Submit the current user message unless a request is already running."""
 
@@ -259,8 +317,72 @@ class AgentPanel(QWidget):
         self._refresh_attachment_label()
         self.messages.append({"role": "user", "content": content})
         self._append_transcript("你", display_content)
+        # Remember the state the answer will be generated from, so "重试" can
+        # drop that answer and ask for a new one.
+        self._retry_message_count = len(self.messages)
+        self._retry_transcript_count = len(self._transcript_entries)
         self._tool_rounds = 0
         self._start_request()
+
+    def stop_generation(self) -> None:
+        """Abandon the running request and return the panel to the idle state.
+
+        A blocking provider request cannot be interrupted portably, so the
+        worker is detached instead: its late answer is ignored, it never runs
+        more tools, and its thread stays referenced until the request returns
+        or times out.
+        """
+
+        thread = self._thread
+        if thread is None:
+            return
+        self._thread = None
+        try:
+            thread.completed.disconnect(self._on_completed)
+        except (RuntimeError, TypeError):
+            logger.debug("Agent completion signal was already disconnected")
+        self._append_transcript("系统", "已停止生成。")
+        self.status_label.setText("已停止生成")
+        self._set_running(False)
+
+    def clear_conversation(self) -> None:
+        """Discard the whole conversation so the model keeps no memory of it."""
+
+        self.stop_generation()
+        self.messages.clear()
+        self._transcript_entries.clear()
+        self._attachments.clear()
+        self._tool_rounds = 0
+        self._retry_message_count = None
+        self._retry_transcript_count = None
+        self._refresh_attachment_label()
+        self._render_transcript()
+        self.status_label.setText("对话已清空")
+        self._set_running(False)
+
+    def retry_last_message(self) -> None:
+        """Regenerate the answer to the most recent user message."""
+
+        if self._thread is not None or self._retry_message_count is None:
+            return
+        del self.messages[self._retry_message_count:]
+        if self._retry_transcript_count is not None:
+            del self._transcript_entries[self._retry_transcript_count:]
+        self._render_transcript()
+        self._tool_rounds = 0
+        self._start_request()
+
+    def _set_running(self, running: bool) -> None:
+        """Reflect the generation state in the primary button and retry offer."""
+
+        self.send_button.setText("停止" if running else "发送")
+        self.send_button.setToolTip("停止生成" if running else "发送消息（Enter）")
+        self._refresh_retry_button()
+
+    def _refresh_retry_button(self) -> None:
+        """Offer regeneration only for a finished turn that can be retried."""
+
+        self.retry_button.setVisible(self._retry_message_count is not None and self._thread is None)
 
     def _start_request(self) -> None:
         settings = self.main_window.service.settings()
@@ -273,19 +395,24 @@ class AgentPanel(QWidget):
         key = getattr(self.main_window, "_agent_api_key", "")
         env_key = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY"}.get(provider)
         key = key or (os.environ.get(env_key, "") if env_key else "")
+        thread = _CompletionThread(base_url, model, key, [SYSTEM_MESSAGE, *self.messages[-MAX_HISTORY_MESSAGES:]])
+        self._thread = thread
+        self._worker_threads.append(thread)
+        thread.completed.connect(self._on_completed)
+        thread.finished.connect(self._on_thread_finished)
         self.status_label.setText("正在请求模型…")
-        self.send_button.setEnabled(False)
-        self._thread = _CompletionThread(base_url, model, key, [SYSTEM_MESSAGE, *self.messages[-MAX_HISTORY_MESSAGES:]])
-        self._thread.completed.connect(self._on_completed)
-        self._thread.finished.connect(self._on_thread_finished)
-        self._thread.start()
+        self._set_running(True)
+        thread.start()
 
     def _on_completed(self, response: object, error: str) -> None:
-        thread = self._thread
-        if thread is not None:
-            thread.wait()
+        thread = self.sender()
+        if thread is not None and thread is not self._thread:
+            # A stopped or replaced request answered late; drop its result.
+            return
+        if self._thread is not None:
+            self._thread.wait()
         self._thread = None
-        self.send_button.setEnabled(True)
+        self._set_running(False)
         if error:
             self.status_label.setText("请求失败")
             logger.warning("Agent model request failed")
@@ -330,16 +457,44 @@ class AgentPanel(QWidget):
 
     def _on_thread_finished(self) -> None:
         thread = self.sender()
-        if thread is not None:
-            thread.deleteLater()
+        if thread is None:
+            return
+        self._worker_threads = [item for item in self._worker_threads if item is not thread]
+        thread.deleteLater()
 
     def _append_transcript(self, speaker: str, content: str) -> None:
         self._transcript_entries.append((speaker, content))
-        self._transcript_entries = self._transcript_entries[-200:]
+        self._trim_transcript()
+        self._render_transcript()
+
+    def _render_transcript(self) -> None:
+        """Render the retained entries as one Markdown document."""
+
         markdown = "\n\n---\n\n".join(f"### {speaker}\n\n{body}" for speaker, body in self._transcript_entries)
         self.transcript.setMarkdown(markdown)
-        self.transcript.verticalScrollBar().setValue(self.transcript.verticalScrollBar().maximum())
+        scrollbar = self.transcript.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    def _trim_transcript(self) -> None:
+        """Bound the transcript while keeping the point a retry rewinds to."""
+
+        overflow = len(self._transcript_entries) - MAX_TRANSCRIPT_ENTRIES
+        if self._retry_transcript_count is not None:
+            overflow = min(overflow, self._retry_transcript_count)
+        if overflow <= 0:
+            return
+        del self._transcript_entries[:overflow]
+        if self._retry_transcript_count is not None:
+            self._retry_transcript_count -= overflow
 
     def _trim_history(self) -> None:
-        if len(self.messages) > MAX_HISTORY_MESSAGES:
-            self.messages = self.messages[-MAX_HISTORY_MESSAGES:]
+        """Bound the request history without dropping the retry point."""
+
+        overflow = len(self.messages) - MAX_HISTORY_MESSAGES
+        if self._retry_message_count is not None:
+            overflow = min(overflow, self._retry_message_count)
+        if overflow <= 0:
+            return
+        del self.messages[:overflow]
+        if self._retry_message_count is not None:
+            self._retry_message_count -= overflow

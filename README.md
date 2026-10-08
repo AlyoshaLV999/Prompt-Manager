@@ -18,9 +18,9 @@ Prompt Manager 是一个本地运行的 Markdown 提示词管理器，提供桌�
 - **固定预设导入**：使用 `=====IMPORT: 名称=====` 引用固定预设，渲染时递归展开，并检测循环导入。
 - **导入自动补全**：在编辑器中输入导入标记时，可按名称或中文拼音首字母补全固定预设。
 - **临时文本面板**：一个持久保存的临时记录区，使用与内容编辑区相同的 Markdown 编辑器（语法高亮、折叠、查找替换与整行操作），输入后自动写入本地数据库。
-- **内置 Agent 面板**：通过 OpenAI 兼容接口与模型对话，模型可调用受限工具直接读取和管理本机的提示词与分组。
+- **内置 Agent 面板**：通过 OpenAI 兼容接口与模型对话，模型可调用受限工具直接读取和管理本机的提示词与分组。生成过程中“发送”会变成“停止”，可以随时中断；每次回复结束后都能用“重试”让模型重新生成，也可以一键“清空对话”完全重置模型记忆。
 - **附件引用**：Agent 面板支持拖拽或选择本地文本文件，作为对话上下文发送。
-- **数据库备份**：一键创建经过完整性校验的 SQLite 快照，保存到按日期命名的子目录。
+- **数据库备份与恢复**：一键创建经过完整性校验的 SQLite 快照，保存到按日期命名的子目录；也可以在下拉框中选中任一快照覆盖当前数据库，恢复后界面立即刷新。
 - **可自定义快捷键**：所有编辑器与全局快捷键都可以在设置中查看和修改。
 
 ### 技术栈
@@ -153,6 +153,22 @@ Agent 的 API Key 只在本次运行内保留，不会写入本地数据库。Ol
 
 删除操作只有在对话中明确要求时才会被执行。Agent 面板还支持拖拽或选择本地文本文件作为附件，单个文件上限 1 MiB，附件总量上限 4 MiB。
 
+面板上的对话控制：
+
+- **停止生成**：模型正在生成时，“发送”按钮会变成“停止”。托管服务商的请求无法被立即中断，点击后会放弃这次生成——回复不会再出现，也不会再执行工具调用。
+- **重试**：每次生成结束后，对话区下方会出现“重试”，点击后会丢弃上一条回复并以同一条用户消息重新生成，不会重复叠加历史。
+- **清空对话**：清除全部对话记录、待发送附件与模型记忆，重新开始一段对话。
+
+#### 数据备份与恢复
+
+Agent 面板顶部的“备份数据库”按钮会在后台创建快照，保存到数据目录下以日期命名的子目录中，例如 `25-01-01/prompts.sqlite3`。同一天的重复备份会原子替换当天已有的快照。
+
+“恢复数据库”按钮会打开一个下拉框，按日期从新到旧列出所有可用的快照：
+
+- 选中后点击“确定”即可用该快照替换当前数据库，恢复过程中会校验快照完整性，并在旧版本的快照上自动补齐数据库结构。
+- 恢复会覆盖当前的提示词、分组、设置与临时文本，且无法撤销，建议先备份当前数据。
+- 恢复完成后导航列表、内容编辑区与临时文本会自动重新加载。
+
 #### 默认快捷键
 
 | 功能 | 默认快捷键 |
@@ -199,7 +215,8 @@ prompt-manager/
 │   ├── editor.py             # Markdown 编辑器：语法高亮配色、折叠、查找替换、导入补全
 │   ├── agent.py              # OpenAI 兼容请求与受限工具定义
 │   ├── agent_panel.py        # 内嵌 Agent 对话面板与附件处理
-│   ├── service.py            # 业务用例：校验、渲染、分组、备份
+│   ├── database_maintenance.py # 数据库快照的后台任务与恢复对话框
+│   ├── service.py            # 业务用例：校验、渲染、分组、备份与恢复
 │   ├── storage.py            # SQLite 仓储、结构迁移、旧库导入
 │   ├── models.py             # Prompt / PromptGroup 数据模型
 │   └── placeholders.py       # 占位符与导入标记的解析与渲染
@@ -231,9 +248,9 @@ Prompt Manager is a local Markdown prompt manager with a desktop GUI. It keeps y
 - **Fixed preset imports**: reference a fixed preset with `=====IMPORT: name=====`; imports are expanded recursively with cycle detection.
 - **Import completion**: typing an import marker completes fixed preset names by name or by Chinese pinyin initials.
 - **Temporary text panel**: a persistent scratch area that uses the same Markdown editor as the prompt pane (syntax colouring, folding, find and replace, whole-line actions) and autosaves into the local database.
-- **Built-in Agent panel**: chat with an OpenAI-compatible model that can call a bounded tool set to read and manage local prompts and groups.
+- **Built-in Agent panel**: chat with an OpenAI-compatible model that can call a bounded tool set to read and manage local prompts and groups. The send button turns into a stop button while the model is working, every finished reply offers a retry action, and one click clears the whole conversation and the model's memory of it.
 - **File attachments**: drag or pick local text files in the Agent panel to send them as conversation context.
-- **Database backup**: create an integrity-checked SQLite snapshot in a date-named subdirectory.
+- **Database backup and restore**: create an integrity-checked SQLite snapshot in a date-named subdirectory, or pick any snapshot from a dropdown to replace the live database and refresh the window in place.
 - **Configurable shortcuts**: every global and editor shortcut can be viewed and rebound in settings.
 
 ### Tech Stack
@@ -366,6 +383,12 @@ With Ollama selected, opening the model dropdown fetches installed models from t
 
 Deletion only happens when the conversation explicitly asks for it. The Agent panel also accepts local text files by drag and drop or file picker, limited to 1 MiB per file and 4 MiB in total.
 
+Conversation controls on the panel:
+
+- **Stop generation**: while the model is working the send button becomes a stop button. A hosted provider request cannot be interrupted immediately, so stopping abandons the generation: the answer never appears and no further tool calls are run.
+- **Retry**: after every finished generation a retry button appears below the conversation. It drops the previous answer and regenerates it from the same user message instead of stacking another reply.
+- **Clear conversation**: removes every transcript entry, the queued attachments, and the model's memory of the conversation.
+
 #### Default Shortcuts
 
 | Action | Default shortcut |
@@ -388,9 +411,15 @@ Deletion only happens when the conversation explicitly asks for it. The Agent pa
 
 Editor shortcuts only fire while the prompt editor or the temporary text editor has focus; the formatting toolbar always acts on the Markdown editor that last had focus, and every shortcut can be rebound in settings.
 
-#### Database Backup
+#### Database Backup and Restore
 
 The “备份数据库” button at the top of the Agent panel creates a snapshot in the background under a date-named subdirectory of the data directory, for example `25-01-01/prompts.sqlite3`. Repeated backups on the same day atomically replace that day's snapshot.
+
+The “恢复数据库” button opens a dropdown listing every available snapshot, newest first:
+
+- Choosing one and confirming replaces the live database with it. The snapshot is integrity-checked before it is applied, and snapshots written by an older release have their schema upgraded during the restore.
+- Restoring overwrites the current prompts, groups, settings, and temporary text, and cannot be undone, so back up the current data first.
+- Once the restore finishes, the navigation list, the content editor, and the temporary text are reloaded automatically.
 
 ### Running the Tests
 
@@ -412,7 +441,8 @@ prompt-manager/
 │   ├── editor.py             # Markdown editor: syntax colouring, folding, find/replace, import completion
 │   ├── agent.py              # OpenAI-compatible requests and bounded tool definitions
 │   ├── agent_panel.py        # Embedded Agent conversation panel and attachments
-│   ├── service.py            # Use cases: validation, rendering, grouping, backup
+│   ├── database_maintenance.py # Background snapshot worker and restore dialog
+│   ├── service.py            # Use cases: validation, rendering, grouping, backup and restore
 │   ├── storage.py            # SQLite repository, schema migration, legacy import
 │   ├── models.py             # Prompt / PromptGroup data models
 │   └── placeholders.py       # Placeholder and import marker parsing and rendering
