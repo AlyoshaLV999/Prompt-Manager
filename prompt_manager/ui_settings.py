@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from .agent import (
     GLM_KNOWN_MODELS, PROVIDER_DEFAULTS, AgentRequestError,
-    fetch_glm_models, fetch_ollama_models, provider_config,
+    fetch_glm_models, fetch_ollama_models, provider_api_key, provider_config,
 )
 from .service import PromptService
 from .storage import StorageError
@@ -83,9 +83,14 @@ class SettingsDialog(QDialog):
         settings = service.settings()
         for name in PROVIDER_DEFAULTS:
             url, model = provider_config(settings, name)
+            persisted_key = provider_api_key(settings, name)
+            has_saved_key = f"agent_{name}_api_key" in settings or (
+                settings.get("agent_provider", "openai") == name and "agent_api_key" in settings
+            )
             self._provider_config[name] = {
-                "base_url": url, "model": model,
-                "api_key": (api_keys or {}).get(name, ""),
+                "base_url": url,
+                "model": model,
+                "api_key": persisted_key if has_saved_key else (api_keys or {}).get(name, ""),
             }
         try:
             item_name_max_length = int(settings.get("item_name_max_length", DEFAULT_ITEM_NAME_MAX_LENGTH))
@@ -154,8 +159,9 @@ class SettingsDialog(QDialog):
         self.agent_api_key_edit = QLineEdit()
         self.agent_api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.agent_api_key_edit.setPlaceholderText("留空时读取 OPENAI_API_KEY / GEMINI_API_KEY / GLM_API_KEY")
-        self.agent_api_key_edit.setText(self._provider_config[provider]["api_key"])
-        agent_form.addRow("API Key（本次运行）", self.agent_api_key_edit)
+        api_key = self._provider_config[provider]["api_key"]
+        self.agent_api_key_edit.setText(api_key)
+        agent_form.addRow("API Key（持久化保存）", self.agent_api_key_edit)
         self._agent_provider = provider
         self.agent_provider_edit.currentIndexChanged.connect(self._update_agent_provider_defaults)
         self._set_model_options(GLM_KNOWN_MODELS if provider == "glm" else [])
@@ -163,7 +169,8 @@ class SettingsDialog(QDialog):
         if provider in ("ollama", "glm"):
             self._refresh_agent_models()
         tip = QLabel(
-            "API Key 只保存在本次运行内，不写入本地数据库。"
+            "API Key 会持久化保存到本地数据库，关闭程序后仍然可用。"
+            "如果您有多个服务商的 Key，请分别保存。"
             "Gemini 使用 OpenAI 兼容接口。GLM 使用智谱 AI 平台 OpenAI 兼容接口。"
             "Ollama 模型列表通过本机 /api/tags 获取；GLM 提供模型建议，填写 Key 后可获取服务端列表。"
         )
@@ -199,7 +206,8 @@ class SettingsDialog(QDialog):
         config = self._provider_config[provider]
         self.agent_base_url_edit.setText(config["base_url"])
         self.agent_model_edit.setCurrentText(config["model"])
-        self.agent_api_key_edit.setText(config["api_key"])
+        # Always load from persisted config (session or disk)
+        self.agent_api_key_edit.setText(config.get("api_key", ""))
 
     def _update_agent_provider_defaults(self) -> None:
         """Save current provider config, restore target provider config, and fetch models if needed."""
@@ -310,9 +318,11 @@ class SettingsDialog(QDialog):
         for provider, config in self._provider_config.items():
             values[f"agent_{provider}_base_url"] = config["base_url"]
             values[f"agent_{provider}_model"] = config["model"]
+            values[f"agent_{provider}_api_key"] = config["api_key"]
         current = self._provider_config[self._agent_provider]
         values["agent_base_url"] = current["base_url"]
         values["agent_model"] = current["model"]
+        values["agent_api_key"] = current["api_key"]
         try:
             self.service.save_settings(values)
         except StorageError as exc:

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame,
     QHBoxLayout, QLabel, QKeySequenceEdit, QLineEdit, QListWidget, QListWidgetItem,
     QInputDialog, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSplitter,
-    QSpinBox, QStackedWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget,
+    QSpinBox, QStackedWidget, QTextBrowser, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .editor import MarkdownEditor
@@ -224,8 +224,14 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         self.content_edit = MarkdownEditor()
         self.content_edit.setPlaceholderText("输入 Markdown 提示词。\n\n=====REPLACE: 主题=====\n=====IMPORT: 代码质量要求=====")
         self.content_edit.setMinimumHeight(390)
+        self.content_preview = QTextBrowser()
+        self.content_preview.setOpenLinks(False)
+        self.content_preview.setOpenExternalLinks(False)
+        self.content_stack = QStackedWidget()
+        self.content_stack.addWidget(self.content_edit)
+        self.content_stack.addWidget(self.content_preview)
         content_layout.addWidget(content_label)
-        content_layout.addWidget(self.content_edit, 1)
+        content_layout.addWidget(self.content_stack, 1)
         self.editing_splitter.addWidget(content_panel)
 
         self.temporary_panel = QFrame()
@@ -272,6 +278,13 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         optimize_button.setMenu(optimize_menu)
         optimize_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         actions.addWidget(optimize_button)
+        self.render_button = QPushButton("渲染")
+        self.render_button.setObjectName("RenderButton")
+        self.render_button.setCheckable(True)
+        self.render_button.setToolTip("切换提示词的 Markdown 渲染与编辑模式")
+        self.render_button.setAccessibleName("渲染提示词")
+        self.render_button.toggled.connect(self._toggle_content_render)
+        actions.addWidget(self.render_button)
         actions.addStretch()
         self.autosave_label = QLabel("自动保存已开启")
         self.autosave_label.setObjectName("Meta")
@@ -352,7 +365,19 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         editor = self._last_focused_editor
         if editor is not None and editor.isVisible():
             return editor
+        if self.render_button.isChecked():
+            self.render_button.setChecked(False)
         return self.content_edit
+
+    def _toggle_content_render(self, rendered: bool) -> None:
+        """Show the current Markdown without changing the editor document or undo stack."""
+
+        if rendered:
+            self.content_preview.setMarkdown(self.content_edit.toPlainText())
+            self.content_stack.setCurrentWidget(self.content_preview)
+        else:
+            self.content_stack.setCurrentWidget(self.content_edit)
+            self.content_edit.setFocus()
 
     def _install_shortcuts(self) -> None:
         settings = DEFAULT_SHORTCUTS | self.service.settings()
@@ -518,6 +543,8 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         self._loading_editor = True
         self.current_prompt_id = prompt.id
         self.content_edit.setPlainText(prompt.content)
+        if self.render_button.isChecked():
+            self.content_preview.setMarkdown(prompt.content)
         self.content_edit.set_import_candidates(
             item.name for item in self.service.list_prompts("fixed") if item.id != prompt.id
         )
@@ -532,6 +559,8 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         self.current_prompt_id = None
         self.prompt_list.clearSelection()
         self.content_edit.clear()
+        if self.render_button.isChecked():
+            self.content_preview.clear()
         self.meta_label.setText("")
         self.delete_button.setEnabled(False)
         self._loading_editor = False
@@ -576,6 +605,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
             self._show_error(str(exc))
             return
         self.refresh_prompt_list(select_id=prompt.id)
+        self.render_button.setChecked(False)
         self.content_edit.setFocus()
         self.content_edit.selectAll()
         cursor = self.content_edit.textCursor()
@@ -606,6 +636,8 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         self.statusBar().showMessage("条目已重命名", 2200)
 
     def _on_content_changed(self) -> None:
+        if self.render_button.isChecked():
+            self.content_preview.setMarkdown(self.content_edit.toPlainText())
         if not self._loading_editor:
             self._schedule_autosave()
 
@@ -665,14 +697,8 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
 
     def open_settings(self) -> None:
         logger.info("User opened settings")
-        keys = getattr(self, "_agent_api_keys", {}).copy()
-        if not keys and getattr(self, "_agent_api_key", ""):
-            active = self.service.settings().get("agent_provider", "openai")
-            keys[active] = self._agent_api_key
-        dialog = SettingsDialog(self.service, DEFAULT_SHORTCUTS | self.service.settings(), self, api_keys=keys)
+        dialog = SettingsDialog(self.service, DEFAULT_SHORTCUTS | self.service.settings(), self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._agent_api_keys = dialog.api_key_values
-            self._agent_api_key = dialog.api_key_value
             self.item_name_max_length = self._read_item_name_max_length(self.service.settings())
             self._install_shortcuts()
             self.refresh_prompt_list(select_id=self.current_prompt_id, load_selection=False)

@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .agent import PROVIDER_DEFAULTS, AgentRequestError, provider_config, request_completion
+from .agent import PROVIDER_DEFAULTS, AgentRequestError, provider_api_key, provider_config, request_completion
 
 logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 8
@@ -662,9 +662,9 @@ class AgentPanel(QWidget):
         if provider not in PROVIDER_DEFAULTS:
             provider = "openai"
         base_url, model = provider_config(settings, provider)
-        key = getattr(self.main_window, "_agent_api_keys", {}).get(provider, "")
-        if not key and not hasattr(self.main_window, "_agent_api_keys"):
-            key = getattr(self.main_window, "_agent_api_key", "")
+
+        key = provider_api_key(settings, provider)
+
         env_key = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY", "glm": "GLM_API_KEY"}.get(provider)
         key = key or (os.environ.get(env_key, "") if env_key else "")
         thread = _CompletionThread(base_url.strip(), model.strip(), key, [SYSTEM_MESSAGE, *self.messages[-MAX_HISTORY_MESSAGES:]])

@@ -41,6 +41,8 @@ QPushButton#PrimaryButton:hover { background: #5e4ed3; }
 QPushButton#DangerButton { color: #c33850; background: #fff0f2; }
 QPushButton#MiniButton { padding: 3px 6px; border-radius: 7px; }
 QPushButton#CategoryButton:checked, QPushButton#TemporaryButton:checked { background: #6d5ce7; color: white; }
+QPushButton#RenderButton:checked { background: #6d5ce7; color: white; }
+QPushButton#RenderButton:checked:hover { background: #5e4ed3; }
 QListWidget { background: transparent; border: none; outline: none; }
 QListWidget::item { margin: 3px 0; border-radius: 10px; }
 QListWidget::item:selected { background: #eeecff; }

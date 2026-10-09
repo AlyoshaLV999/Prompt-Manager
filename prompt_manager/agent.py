@@ -54,6 +54,21 @@ def provider_config(settings: Mapping[str, str], provider: str) -> tuple[str, st
         settings.get(f"agent_{provider}_model", settings.get("agent_model", default_model) if legacy else default_model),
     )
 
+
+def provider_api_key(settings: Mapping[str, str], provider: str) -> str:
+    """Read a saved key, accepting the legacy shared key for its active provider only.
+
+    An explicitly saved empty provider key overrides the legacy value, so a
+    user can clear a previously configured key without it reappearing.
+    """
+
+    specific_key = f"agent_{provider}_api_key"
+    if specific_key in settings:
+        return settings[specific_key]
+    if settings.get("agent_provider", "openai") == provider:
+        return settings.get("agent_api_key", "")
+    return ""
+
 AGENT_TOOLS: list[dict[str, Any]] = [
     {"type": "function", "function": {"name": "list_prompts", "description": "List saved prompts, optionally filtered by kind.", "parameters": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["prompt", "fixed"]}}, "additionalProperties": False}}},
     {"type": "function", "function": {"name": "read_prompt", "description": "Read one saved prompt by its numeric ID.", "parameters": {"type": "object", "properties": {"prompt_id": {"type": "integer"}}, "required": ["prompt_id"], "additionalProperties": False}}},
