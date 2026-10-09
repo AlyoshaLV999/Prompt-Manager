@@ -32,9 +32,11 @@ from .storage import StorageError
 
 APP_STYLESHEET = """
 QMainWindow, QDialog { background: #f5f6fa; color: #1f2430; }
-QFrame#Sidebar, QFrame#EditorCard, QFrame#ToolbarCard, QFrame#FillCard, QFrame#TemporaryCard,
-QWidget#AgentConversationCard {
+QFrame#Sidebar, QFrame#EditorCard, QFrame#ToolbarCard, QFrame#FillCard, QFrame#TemporaryCard {
     background: #ffffff; border: 1px solid #e6e8ef; border-radius: 16px;
+}
+QWidget#AgentConversationCard {
+    background: #ffffff; border: 1px solid #e6e8ef; border-radius: 12px;
 }
 QLabel#AppTitle { font-size: 20px; font-weight: 700; color: #151923; }
 QLabel#Subtitle, QLabel#Hint, QLabel#Meta { color: #596273; }
@@ -77,22 +79,24 @@ QPushButton#GroupActionButton { padding: 2px 5px; border-radius: 7px; }
 QScrollBar:vertical { width: 8px; background: transparent; }
 QScrollBar::handle:vertical { background: #d5d8e2; border-radius: 4px; min-height: 28px; }
 QFrame#TranscriptEntry {
-    background: #ffffff; border: 1px solid #eef1f5; border-radius: 8px;
+    background: #ffffff; border: none; border-left: 2px solid #c5cad5;
 }
-QFrame#TranscriptEntry[entryRole="user"] { background: #faf7ff; border-color: #e0d6ff; }
-QFrame#TranscriptEntry[entryRole="tool"] { background: #f8f9fc; border-color: #eef1f5; }
-QFrame#TranscriptEntry[entryRole="system"] { background: #fffaf4; border-color: #f0e6c8; }
+QFrame#TranscriptEntry[entryRole="user"] { background: #faf8ff; border-left-color: #8c79e7; }
+QFrame#TranscriptEntry[entryRole="tool"] { background: #f7f8fb; border-left-color: #687891; }
+QFrame#TranscriptEntry[entryRole="system"] { background: #fffaf1; border-left-color: #9b7440; }
 QToolButton#TranscriptToggle {
-    background: transparent; color: #6b7280;
-    border: none; border-radius: 4px; padding: 0;
+    background: transparent; color: #46546b;
+    border: 1px solid transparent; border-radius: 6px; padding: 0;
 }
-QToolButton#TranscriptToggle:hover { background: #f3f4f6; color: #374151; }
-QToolButton#TranscriptToggle:checked { background: #f3f4f6; }
-QToolButton#TranscriptToggle:focus { border: none; }
-QLabel#TranscriptSpeaker { color: #6b7280; font-size: 11px; font-weight: 600; }
-QLabel#TranscriptSummary { color: #9ca3af; font-size: 11px; padding-right: 0; }
+QToolButton#TranscriptToggle:hover { background: #e9ebf4; color: #28354b; }
+QToolButton#TranscriptToggle:pressed { background: #dedff0; }
+QToolButton#TranscriptToggle:focus { border-color: #6558cb; }
+QLabel#TranscriptSpeaker { color: #313d53; font-size: 12px; font-weight: 700; }
+QFrame#TranscriptEntry[entryRole="user"] QLabel#TranscriptSpeaker { color: #5141a3; }
+QFrame#TranscriptEntry[entryRole="system"] QLabel#TranscriptSpeaker { color: #75552b; }
+QLabel#TranscriptSummary { color: #526077; font-size: 12px; padding: 0; }
 QTextBrowser#TranscriptContent {
-    background: transparent; color: #1f2937; border: none; padding: 4px 0 2px 0;
+    background: transparent; color: #1f2937; border: none; padding: 0;
     selection-background-color: #8b7cf6;
 }
 """

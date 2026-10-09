@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QPoint, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QTextCursor
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -132,7 +132,7 @@ class _FileDropLineEdit(QLineEdit):
 
 
 class _CollapsibleSection(QFrame):
-    """Accessible transcript card with a compact, keyboard-operated header."""
+    """One transcript entry with a stable, keyboard-operated disclosure header."""
 
     def __init__(
         self,
@@ -147,25 +147,25 @@ class _CollapsibleSection(QFrame):
         self.setProperty("entryRole", role)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(6, 4, 6, 4)
-        root.setSpacing(2)
+        root.setContentsMargins(4, 2, 4, 3)
+        root.setSpacing(0)
 
         header_layout = QHBoxLayout()
         header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(2)
+        header_layout.setSpacing(4)
 
         self._toggle_button = QToolButton()
         self._toggle_button.setObjectName("TranscriptToggle")
         self._toggle_button.setCheckable(True)
         self._toggle_button.setChecked(not collapsed)
-        self._toggle_button.setFixedSize(24, 24)
+        self._toggle_button.setFixedSize(28, 28)
         label = "工具" if role == "tool" else speaker
         self._toggle_button.setAccessibleName(f"展开或收起{label}")
         self._toggle_button.toggled.connect(self._apply_collapse_state)
 
         self._speaker_label = QLabel(label)
         self._speaker_label.setObjectName("TranscriptSpeaker")
-        self._speaker_label.setFixedWidth(60)
+        self._speaker_label.setFixedWidth(42)
         self._speaker_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
 
         self._summary_label = QLabel()
@@ -183,11 +183,15 @@ class _CollapsibleSection(QFrame):
         self._content_browser.setReadOnly(True)
         self._content_browser.setOpenLinks(False)
         self._content_browser.setOpenExternalLinks(False)
-        root.addWidget(self._content_browser)
-        self._content_text = ""
+        self._content_browser.document().setDocumentMargin(2)
+        self._content_browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._content_browser.document().documentLayout().documentSizeChanged.connect(self._resize_content)
+        content_layout = QHBoxLayout()
+        content_layout.setContentsMargins(32, 0, 0, 0)
+        content_layout.setSpacing(0)
+        content_layout.addWidget(self._content_browser)
+        root.addLayout(content_layout)
         self._streaming = False
-        self._stream_chars = 0
-        self._stream_newlines = 0
         self.set_content(content)
         self._apply_collapse_state(not collapsed)
 
@@ -195,11 +199,10 @@ class _CollapsibleSection(QFrame):
         """Render completed content and update its compact preview."""
 
         self._streaming = False
-        self._content_text = content
         self._content_browser.setMarkdown(content)
         self._resize_content()
         summary = content.partition(":")[0] if self.property("entryRole") == "tool" else " ".join(content.split())
-        self._summary_label.setText(summary[:44] + ("…" if len(summary) > 44 else ""))
+        self._summary_label.setText(summary[:64] + ("…" if len(summary) > 64 else ""))
         self._summary_label.setToolTip(summary)
 
     def append_stream_text(self, fragment: str) -> None:
@@ -212,14 +215,13 @@ class _CollapsibleSection(QFrame):
         cursor.movePosition(QTextCursor.MoveOperation.End)
         cursor.insertText(fragment)
         self._content_browser.setTextCursor(cursor)
-        self._stream_chars += len(fragment)
-        self._stream_newlines += fragment.count("\n")
-        estimated_lines = max(1, math.ceil(self._stream_chars / 38) + self._stream_newlines)
-        self._content_browser.setFixedHeight(min(max(estimated_lines * 16 + 10, 32), 300))
+        self._resize_content()
 
-    def _resize_content(self) -> None:
-        line_count = sum(max(1, math.ceil(len(line) / 38)) for line in self._content_text.splitlines())
-        self._content_browser.setFixedHeight(min(max(line_count * 16 + 10, 32), 300))
+    def _resize_content(self, *_: object) -> None:
+        """Fit rendered Markdown to its actual line wrapping, with a scroll cap."""
+
+        height = math.ceil(self._content_browser.document().size().height()) + 2
+        self._content_browser.setFixedHeight(min(max(height, 24), 300))
 
     def collapse(self) -> None:
         """Finish an active process step and free space for the next one."""
@@ -245,13 +247,14 @@ class _TranscriptContainer(QScrollArea):
 
         self._container = QWidget()
         self._layout = QVBoxLayout(self._container)
-        self._layout.setContentsMargins(2, 2, 6, 2)
-        self._layout.setSpacing(8)
+        self._layout.setContentsMargins(0, 0, 4, 0)
+        self._layout.setSpacing(2)
         self._layout.addStretch()
         self.setWidget(self._container)
 
         self._sections: list[_CollapsibleSection] = []
         self._scroll_scheduled = False
+        self._toggle_anchor: tuple[_CollapsibleSection, int] | None = None
 
     def clear_sections(self) -> None:
         """Remove all sections."""
@@ -259,6 +262,7 @@ class _TranscriptContainer(QScrollArea):
             section.setParent(None)
             section.deleteLater()
         self._sections.clear()
+        self._toggle_anchor = None
 
     def remove_first(self, count: int) -> None:
         """Discard trimmed cards without resetting the remaining collapse state."""
@@ -271,8 +275,28 @@ class _TranscriptContainer(QScrollArea):
     def add_section(self, section: _CollapsibleSection) -> None:
         """Append a section before the trailing stretch."""
         self._sections.append(section)
+        section._toggle_button.pressed.connect(lambda: self._remember_toggle_position(section))
+        section._toggle_button.clicked.connect(lambda: QTimer.singleShot(0, self._restore_toggle_position))
         # Insert before the trailing stretch item
         self._layout.insertWidget(self._layout.count() - 1, section)
+
+    def _remember_toggle_position(self, section: _CollapsibleSection) -> None:
+        """Record the clicked control's viewport position before relayout."""
+
+        y = section._toggle_button.mapTo(self.viewport(), QPoint(0, 0)).y()
+        self._toggle_anchor = section, y
+
+    def _restore_toggle_position(self) -> None:
+        """Keep the disclosure control under the pointer when scrolling permits."""
+
+        anchor = self._toggle_anchor
+        self._toggle_anchor = None
+        if anchor is None or anchor[0] not in self._sections:
+            return
+        section, previous_y = anchor
+        current_y = section._toggle_button.mapTo(self.viewport(), QPoint(0, 0)).y()
+        scrollbar = self.verticalScrollBar()
+        scrollbar.setValue(scrollbar.value() + current_y - previous_y)
 
     def scroll_to_bottom(self) -> None:
         """Scroll to the very bottom after content update."""
@@ -284,6 +308,8 @@ class _TranscriptContainer(QScrollArea):
 
     def _apply_scroll_to_bottom(self) -> None:
         self._scroll_scheduled = False
+        if self._toggle_anchor is not None:
+            return
         scrollbar = self.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
 
@@ -322,8 +348,8 @@ class AgentPanel(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
         header = QWidget()
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(0, 0, 0, 0)
@@ -343,8 +369,8 @@ class AgentPanel(QWidget):
         panel = QWidget()
         panel.setObjectName("AgentConversationCard")
         conversation_layout = QVBoxLayout(panel)
-        conversation_layout.setContentsMargins(12, 12, 12, 12)
-        conversation_layout.setSpacing(10)
+        conversation_layout.setContentsMargins(8, 8, 8, 8)
+        conversation_layout.setSpacing(6)
         heading_row = QHBoxLayout()
         heading = QLabel("Agent 可以读取和管理本地提示词，也可以引用附件文件")
         heading.setObjectName("Meta")
@@ -357,20 +383,20 @@ class AgentPanel(QWidget):
         conversation_layout.addLayout(heading_row)
         self.transcript = _TranscriptContainer()
         conversation_layout.addWidget(self.transcript, 1)
-        retry_row = QHBoxLayout()
+        status_row = QHBoxLayout()
+        self.status_label = QLabel("就绪")
+        self.status_label.setObjectName("Meta")
+        status_row.addWidget(self.status_label, 1)
         self.retry_button = QPushButton("重试")
         self.retry_button.setToolTip("丢弃上一条回复，让 Agent 重新生成")
         self.retry_button.clicked.connect(self.retry_last_message)
         self.retry_button.setVisible(False)
-        retry_row.addStretch(1)
-        retry_row.addWidget(self.retry_button)
-        conversation_layout.addLayout(retry_row)
-        self.status_label = QLabel("就绪")
-        self.status_label.setObjectName("Meta")
-        conversation_layout.addWidget(self.status_label)
-        self.attachment_label = QLabel("未添加附件")
+        status_row.addWidget(self.retry_button)
+        conversation_layout.addLayout(status_row)
+        self.attachment_label = QLabel()
         self.attachment_label.setObjectName("Meta")
         self.attachment_label.setWordWrap(True)
+        self.attachment_label.setVisible(False)
         conversation_layout.addWidget(self.attachment_label)
         row = QHBoxLayout()
         self.input_edit = _FileDropLineEdit()
@@ -449,9 +475,11 @@ class AgentPanel(QWidget):
         if self._attachments:
             names = "、".join(path.name for path in self._attachments)
             self.attachment_label.setText(f"待发送附件：{names}（点击“清除附件”按钮可清空）")
+            self.attachment_label.setVisible(True)
             self.clear_attachments_button.setVisible(True)
         else:
-            self.attachment_label.setText("未添加附件")
+            self.attachment_label.clear()
+            self.attachment_label.setVisible(False)
             if hasattr(self, "clear_attachments_button"):
                 self.clear_attachments_button.setVisible(False)
 
