@@ -143,6 +143,10 @@ class _CollapsibleSection(QFrame):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("TranscriptEntry")
+        # A row must take only its header and visible content's height.  If it
+        # accepts spare scroll-area height, Qt distributes it inside the row
+        # and pushes the header and body far apart when expanded.
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         role = {"你": "user", "Agent": "assistant", "工具": "tool", "系统": "system"}.get(speaker, "system")
         self.setProperty("entryRole", role)
 
@@ -202,7 +206,8 @@ class _CollapsibleSection(QFrame):
         self._content_browser.setMarkdown(content)
         self._resize_content()
         summary = content.partition(":")[0] if self.property("entryRole") == "tool" else " ".join(content.split())
-        self._summary_label.setText(summary[:64] + ("…" if len(summary) > 64 else ""))
+        self._summary_text = summary[:64] + ("…" if len(summary) > 64 else "")
+        self._summary_label.setText(self._summary_text if not self._toggle_button.isChecked() else "")
         self._summary_label.setToolTip(summary)
 
     def append_stream_text(self, fragment: str) -> None:
@@ -233,7 +238,10 @@ class _CollapsibleSection(QFrame):
         self._toggle_button.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
         self._toggle_button.setToolTip("收起内容" if expanded else "展开内容")
         self._content_browser.setVisible(expanded)
-        self._summary_label.setVisible(not expanded)
+        # Keep this stretch item in the header in both states, so the toggle
+        # and speaker never shift horizontally when the preview disappears.
+        self._summary_label.setText("" if expanded else self._summary_text)
+        self.updateGeometry()
 
 
 class _TranscriptContainer(QScrollArea):
@@ -249,7 +257,7 @@ class _TranscriptContainer(QScrollArea):
         self._layout = QVBoxLayout(self._container)
         self._layout.setContentsMargins(0, 0, 4, 0)
         self._layout.setSpacing(2)
-        self._layout.addStretch()
+        self._layout.addStretch(1)
         self.setWidget(self._container)
 
         self._sections: list[_CollapsibleSection] = []
@@ -276,7 +284,7 @@ class _TranscriptContainer(QScrollArea):
         """Append a section before the trailing stretch."""
         self._sections.append(section)
         section._toggle_button.pressed.connect(lambda: self._remember_toggle_position(section))
-        section._toggle_button.clicked.connect(lambda: QTimer.singleShot(0, self._restore_toggle_position))
+        section._toggle_button.released.connect(lambda: QTimer.singleShot(0, self._restore_toggle_position))
         # Insert before the trailing stretch item
         self._layout.insertWidget(self._layout.count() - 1, section)
 
