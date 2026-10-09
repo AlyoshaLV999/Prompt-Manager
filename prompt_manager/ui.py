@@ -77,21 +77,22 @@ QPushButton#GroupActionButton { padding: 2px 5px; border-radius: 7px; }
 QScrollBar:vertical { width: 8px; background: transparent; }
 QScrollBar::handle:vertical { background: #d5d8e2; border-radius: 4px; min-height: 28px; }
 QFrame#TranscriptEntry {
-    background: #ffffff; border: 1px solid #dfe3eb; border-radius: 10px;
+    background: #ffffff; border: 1px solid #eef1f5; border-radius: 8px;
 }
-QFrame#TranscriptEntry[entryRole="user"] { background: #f5f3ff; border-color: #d9d2ff; }
-QFrame#TranscriptEntry[entryRole="tool"] { background: #f7f8fb; border-color: #dfe3eb; }
-QFrame#TranscriptEntry[entryRole="system"] { background: #fff9ed; border-color: #e9dcb7; }
+QFrame#TranscriptEntry[entryRole="user"] { background: #faf7ff; border-color: #e0d6ff; }
+QFrame#TranscriptEntry[entryRole="tool"] { background: #f8f9fc; border-color: #eef1f5; }
+QFrame#TranscriptEntry[entryRole="system"] { background: #fffaf4; border-color: #f0e6c8; }
 QToolButton#TranscriptToggle {
-    background: transparent; color: #292f3d;
-    border: none; border-radius: 6px; padding: 0;
+    background: transparent; color: #6b7280;
+    border: none; border-radius: 4px; padding: 0;
 }
-QToolButton#TranscriptToggle:hover { background: #e9e7f2; }
-QToolButton#TranscriptToggle:focus { border: 1px solid #6d5ce7; }
-QLabel#TranscriptSpeaker { color: #292f3d; font-size: 13px; font-weight: 700; }
-QLabel#TranscriptSummary { color: #545d70; font-size: 12px; padding-right: 4px; }
+QToolButton#TranscriptToggle:hover { background: #f3f4f6; color: #374151; }
+QToolButton#TranscriptToggle:checked { background: #f3f4f6; }
+QToolButton#TranscriptToggle:focus { border: none; }
+QLabel#TranscriptSpeaker { color: #6b7280; font-size: 11px; font-weight: 600; }
+QLabel#TranscriptSummary { color: #9ca3af; font-size: 11px; padding-right: 0; }
 QTextBrowser#TranscriptContent {
-    background: transparent; color: #252a37; border: none; padding: 4px 7px 2px 7px;
+    background: transparent; color: #1f2937; border: none; padding: 4px 0 2px 0;
     selection-background-color: #8b7cf6;
 }
 """

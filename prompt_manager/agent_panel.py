@@ -147,28 +147,32 @@ class _CollapsibleSection(QFrame):
         self.setProperty("entryRole", role)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 6, 8, 6)
-        root.setSpacing(0)
+        root.setContentsMargins(6, 4, 6, 4)
+        root.setSpacing(2)
 
         header_layout = QHBoxLayout()
         header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(4)
+        header_layout.setSpacing(2)
+
         self._toggle_button = QToolButton()
         self._toggle_button.setObjectName("TranscriptToggle")
         self._toggle_button.setCheckable(True)
         self._toggle_button.setChecked(not collapsed)
-        self._toggle_button.setFixedSize(32, 32)
-        label = "工具调用" if role == "tool" else speaker
+        self._toggle_button.setFixedSize(24, 24)
+        label = "工具" if role == "tool" else speaker
         self._toggle_button.setAccessibleName(f"展开或收起{label}")
         self._toggle_button.toggled.connect(self._apply_collapse_state)
+
         self._speaker_label = QLabel(label)
         self._speaker_label.setObjectName("TranscriptSpeaker")
-        self._speaker_label.setFixedWidth(76)
+        self._speaker_label.setFixedWidth(60)
         self._speaker_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+
         self._summary_label = QLabel()
         self._summary_label.setObjectName("TranscriptSummary")
         self._summary_label.setWordWrap(False)
         self._summary_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
         header_layout.addWidget(self._toggle_button)
         header_layout.addWidget(self._speaker_label)
         header_layout.addWidget(self._summary_label, 1)
@@ -195,7 +199,7 @@ class _CollapsibleSection(QFrame):
         self._content_browser.setMarkdown(content)
         self._resize_content()
         summary = content.partition(":")[0] if self.property("entryRole") == "tool" else " ".join(content.split())
-        self._summary_label.setText(summary[:56] + ("…" if len(summary) > 56 else ""))
+        self._summary_label.setText(summary[:44] + ("…" if len(summary) > 44 else ""))
         self._summary_label.setToolTip(summary)
 
     def append_stream_text(self, fragment: str) -> None:
@@ -210,12 +214,12 @@ class _CollapsibleSection(QFrame):
         self._content_browser.setTextCursor(cursor)
         self._stream_chars += len(fragment)
         self._stream_newlines += fragment.count("\n")
-        estimated_lines = max(1, math.ceil(self._stream_chars / 42) + self._stream_newlines)
-        self._content_browser.setFixedHeight(min(max(estimated_lines * 20 + 14, 40), 300))
+        estimated_lines = max(1, math.ceil(self._stream_chars / 38) + self._stream_newlines)
+        self._content_browser.setFixedHeight(min(max(estimated_lines * 16 + 10, 32), 300))
 
     def _resize_content(self) -> None:
-        line_count = sum(max(1, math.ceil(len(line) / 42)) for line in self._content_text.splitlines())
-        self._content_browser.setFixedHeight(min(max(line_count * 20 + 14, 40), 300))
+        line_count = sum(max(1, math.ceil(len(line) / 38)) for line in self._content_text.splitlines())
+        self._content_browser.setFixedHeight(min(max(line_count * 16 + 10, 32), 300))
 
     def collapse(self) -> None:
         """Finish an active process step and free space for the next one."""
