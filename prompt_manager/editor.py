@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import logging
 from collections.abc import Iterable
 
 from PySide6.QtCore import QEvent, Qt, QStringListModel, Signal
@@ -81,6 +82,8 @@ from .editor_highlighting import (
     PIPE_RE,
     TABLE_CELL_RE,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class SearchReplaceBar(QFrame):
@@ -162,6 +165,7 @@ class SearchReplaceBar(QFrame):
     def open_for(self, *, replace: bool) -> None:
         """Show the bar, optionally revealing the replacement controls."""
 
+        logger.info("User opened editor search replace=%s", replace)
         self._set_replace_visible(replace)
         self.adjustSize()
         self.show()
@@ -176,6 +180,7 @@ class SearchReplaceBar(QFrame):
     def close_bar(self) -> None:
         """Hide the bar and drop search highlights."""
 
+        logger.info("User closed editor search")
         self.hide()
         self._matches = []
         self._current_index = -1
@@ -217,6 +222,7 @@ class SearchReplaceBar(QFrame):
     def find_next(self) -> None:
         """Select the next match, wrapping around the document end."""
 
+        logger.info("User searched next match count=%d", len(self._matches))
         if not self._matches:
             self._refresh_matches()
             if not self._matches:
@@ -230,6 +236,7 @@ class SearchReplaceBar(QFrame):
     def find_previous(self) -> None:
         """Select the previous match, wrapping around the document start."""
 
+        logger.info("User searched previous match count=%d", len(self._matches))
         if not self._matches:
             self._refresh_matches()
             if not self._matches:
@@ -245,6 +252,7 @@ class SearchReplaceBar(QFrame):
 
         if not self._matches or not (0 <= self._current_index < len(self._matches)):
             return
+        logger.info("User replaced current search match match_count=%d", len(self._matches))
         replacement = self.replace_field.text()
         match = self._matches[self._current_index]
         replacement_end = match.selectionStart() + len(replacement)
@@ -271,6 +279,7 @@ class SearchReplaceBar(QFrame):
         matches = self._editor.find_all(text)
         if not matches:
             return
+        logger.info("User replaced all search matches match_count=%d", len(matches))
         replacement = self.replace_field.text()
         cursor = QTextCursor(self._editor.document())
         cursor.beginEditBlock()

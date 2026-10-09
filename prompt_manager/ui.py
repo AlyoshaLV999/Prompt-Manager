@@ -318,6 +318,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         for text, tip, callback in actions:
             button = QPushButton(text)
             button.setToolTip(tip)
+            button.clicked.connect(lambda _checked=False, action=text: logger.info("User selected formatting action=%s", action))
             button.clicked.connect(callback)
             layout.addWidget(button)
         more = QToolButton()
@@ -332,6 +333,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
             ("插入导入占位符", lambda: self.insert_marker("import")),
         ):
             action = menu.addAction(text)
+            action.triggered.connect(lambda _checked=False, action_name=text: logger.info("User selected formatting action=%s", action_name))
             action.triggered.connect(callback)
         more.setMenu(menu)
         more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -384,6 +386,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
                 if parent is self
                 else Qt.ShortcutContext.WidgetWithChildrenShortcut
             )
+            shortcut.activated.connect(lambda action=key: logger.info("User activated shortcut=%s", action))
             shortcut.activated.connect(callback)
             self._shortcuts.append(shortcut)
 
@@ -432,6 +435,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         """Show or hide the persistent temporary-text Markdown editor."""
 
         visible = not self.temporary_panel.isVisible()
+        logger.info("User toggled temporary editor visible=%s", visible)
         self.temporary_panel.setVisible(visible)
         self.temporary_text_button.setChecked(visible)
         if visible:
@@ -448,8 +452,11 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         """Persist the global temporary note in the existing settings table."""
 
         try:
-            self.service.save_settings({"temporary_text": self.temporary_text_edit.toPlainText()})
+            content = self.temporary_text_edit.toPlainText()
+            self.service.save_settings({"temporary_text": content})
+            logger.debug("Temporary text saved chars=%d", len(content))
         except StorageError as exc:
+            logger.warning("Temporary text save failed error=%s", type(exc).__name__)
             self.statusBar().showMessage(f"临时文本保存失败：{exc}", 3500)
 
 
@@ -463,6 +470,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         """
 
         if self.current_prompt_id is None:
+            logger.warning("Optimization requested without a selected prompt")
             self._show_error("请先选择或输入一个提示词")
             return
         self._autosave_timer.stop()
@@ -492,8 +500,10 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
             else:
                 content = self.service.render(prompt, {})
         except (ValidationError, StorageError) as exc:
+            logger.warning("Prompt optimization failed id=%d error=%s", prompt.id, type(exc).__name__)
             self._show_error(str(exc))
             return
+        logger.info("User copied optimization request prompt_id=%d with_file=%s chars=%d", prompt.id, with_file, len(content))
         self._copy_to_clipboard(f"{instruction}\n{content}", "优化提示词已复制到剪贴板")
 
     def _select_prompt(self, current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
@@ -501,6 +511,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
             return
         prompt = self.service.get_prompt(int(current.data(PROMPT_ID_ROLE)))
         if prompt is not None:
+            logger.info("User selected prompt id=%d kind=%s", prompt.id, prompt.kind)
             self._load_prompt_into_editor(prompt)
 
     def _load_prompt_into_editor(self, prompt: Prompt) -> None:
@@ -561,6 +572,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
             name = self._unique_new_prompt_name()
             prompt = self.service.create_prompt(name, DEFAULT_NEW_PROMPT_CONTENT, self.current_kind)
         except (ValidationError, StorageError) as exc:
+            logger.warning("Prompt creation failed kind=%s error=%s", self.current_kind, type(exc).__name__)
             self._show_error(str(exc))
             return
         self.refresh_prompt_list(select_id=prompt.id)
@@ -586,6 +598,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         try:
             self.service.update_prompt(prompt_id, new_name, content, prompt.kind)
         except (ValidationError, StorageError) as exc:
+            logger.warning("Prompt rename failed id=%d error=%s", prompt_id, type(exc).__name__)
             self.statusBar().showMessage(str(exc), 3500)
             self.refresh_prompt_list(select_id=self.current_prompt_id, load_selection=False)
             return
@@ -608,6 +621,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
             return
         content = self.content_edit.toPlainText()
         if not content.strip():
+            logger.debug("Autosave skipped empty prompt id=%d", self.current_prompt_id)
             self.autosave_label.setText("自动保存已开启（内容不能为空）")
             return
         try:
@@ -619,6 +633,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
             self.autosave_label.setText("已自动保存")
             self.statusBar().showMessage("已自动保存", 1800)
         except (ValidationError, StorageError) as exc:
+            logger.warning("Prompt autosave failed id=%d error=%s", self.current_prompt_id, type(exc).__name__)
             self.autosave_label.setText("自动保存失败")
             self.statusBar().showMessage(str(exc), 3500)
 
@@ -649,6 +664,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         editor.setTextCursor(cursor)
 
     def open_settings(self) -> None:
+        logger.info("User opened settings")
         keys = getattr(self, "_agent_api_keys", {}).copy()
         if not keys and getattr(self, "_agent_api_key", ""):
             active = self.service.settings().get("agent_provider", "openai")
@@ -661,21 +677,26 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
             self._install_shortcuts()
             self.refresh_prompt_list(select_id=self.current_prompt_id, load_selection=False)
             self.statusBar().showMessage("设置已保存", 2500)
+        else:
+            logger.debug("User closed settings without saving")
 
     def open_agent(self) -> None:
         """Toggle the embedded Agent panel beside the editor."""
 
         visible = self.agent_button.isChecked()
+        logger.info("User toggled Agent panel visible=%s", visible)
         self.agent_panel.setVisible(visible)
         self.agent_button.setChecked(visible)
         if visible:
             self.agent_panel.input_edit.setFocus()
 
     def _copy_to_clipboard(self, text: str, message: str) -> None:
+        logger.info("User copied generated text chars=%d", len(text))
         QApplication.clipboard().setText(text)
         self.statusBar().showMessage(message, 3500)
 
     def _show_error(self, message: str) -> None:
+        logger.warning("UI displayed error dialog message_chars=%d", len(message))
         QMessageBox.critical(self, "无法完成操作", message)
 
     def eventFilter(self, obj: object, event: QEvent) -> bool:  # noqa: N802 - Qt override
@@ -743,6 +764,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         """Flush debounced edits before the repository is closed by the app."""
 
+        logger.info("Main window closing")
         application = QApplication.instance()
         if application is not None:
             application.removeEventFilter(self)
@@ -754,4 +776,5 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         self._temporary_autosave_timer.stop()
         self._auto_save()
         self._save_temporary_text()
+        logger.info("Main window closed")
         event.accept()

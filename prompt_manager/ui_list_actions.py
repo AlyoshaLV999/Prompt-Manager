@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QInputDialog, QListWidgetItem, QMenu, QMessageBox, QPushButton
 
@@ -9,6 +11,8 @@ from .models import Prompt
 from .service import ValidationError
 from .ui_constants import ITEM_GROUP, ITEM_PROMPT, ITEM_SECTION, ITEM_TYPE_ROLE, PROMPT_ID_ROLE
 from .ui_widgets import GroupListRow, PromptListRow, SectionListRow
+
+logger = logging.getLogger(__name__)
 
 
 class MainWindowListActions:
@@ -19,6 +23,7 @@ class MainWindowListActions:
 
         if kind == self.current_kind:
             return
+        logger.info("User switched category from %s to %s", self.current_kind, kind)
         self._autosave_timer.stop()
         self.current_kind = kind
         self.prompt_category_button.setChecked(kind == "prompt")
@@ -123,6 +128,7 @@ class MainWindowListActions:
         """Toggle one group's visibility; groups start collapsed by default."""
 
         self._collapsed_group_ids[group_id] = not self._collapsed_group_ids.get(group_id, True)
+        logger.info("User toggled group id=%d collapsed=%s", group_id, self._collapsed_group_ids[group_id])
         self.refresh_prompt_list(select_id=self.current_prompt_id, load_selection=False)
 
     def create_group(self) -> None:
@@ -130,6 +136,7 @@ class MainWindowListActions:
 
         name, accepted = QInputDialog.getText(self, "新建分组", "分组名称：")
         if not accepted:
+            logger.debug("User cancelled group creation")
             return
         try:
             group = self.service.create_group(name, self.current_kind)
@@ -137,6 +144,7 @@ class MainWindowListActions:
             self.refresh_prompt_list()
             self.statusBar().showMessage("分组已创建", 2500)
         except ValidationError as exc:
+            logger.warning("Group creation failed kind=%s error=%s", self.current_kind, type(exc).__name__)
             self._show_error(str(exc))
 
     def rename_group(self, group_id: int) -> None:
@@ -147,12 +155,14 @@ class MainWindowListActions:
             return
         name, accepted = QInputDialog.getText(self, "重命名分组", "分组名称：", text=group.name)
         if not accepted:
+            logger.debug("User cancelled group rename id=%d", group_id)
             return
         try:
             self.service.rename_group(group_id, name)
             self.refresh_prompt_list(select_id=self.current_prompt_id, load_selection=False)
             self.statusBar().showMessage("分组已重命名", 2500)
         except ValidationError as exc:
+            logger.warning("Group rename failed id=%d error=%s", group_id, type(exc).__name__)
             self._show_error(str(exc))
 
     def delete_group(self, group_id: int) -> None:
@@ -164,6 +174,7 @@ class MainWindowListActions:
             QMessageBox.StandardButton.Cancel,
         )
         if answer != QMessageBox.StandardButton.Yes:
+            logger.info("User cancelled group deletion id=%d", group_id)
             return
         try:
             self.service.delete_group(group_id)
@@ -171,6 +182,7 @@ class MainWindowListActions:
             self.refresh_prompt_list(select_id=self.current_prompt_id, load_selection=False)
             self.statusBar().showMessage("分组已删除，条目已保留", 3000)
         except ValidationError as exc:
+            logger.warning("Group deletion failed id=%d error=%s", group_id, type(exc).__name__)
             self._show_error(str(exc))
 
     def _show_group_menu(self, prompt_id: int, button: object) -> None:
@@ -203,6 +215,7 @@ class MainWindowListActions:
             self.refresh_prompt_list(select_id=prompt_id, load_selection=False)
             self.statusBar().showMessage("分组已更新", 2200)
         except ValidationError as exc:
+            logger.warning("Group assignment failed prompt_id=%d error=%s", prompt_id, type(exc).__name__)
             self._show_error(str(exc))
 
     def _set_prompt_pinned(self, prompt_id: int, pinned: bool) -> None:
@@ -213,6 +226,7 @@ class MainWindowListActions:
             self.refresh_prompt_list(select_id=prompt_id, load_selection=False)
             self.statusBar().showMessage("已置顶" if pinned else "已取消置顶", 2200)
         except ValidationError as exc:
+            logger.warning("Pin change failed prompt_id=%d error=%s", prompt_id, type(exc).__name__)
             self._show_error(str(exc))
 
     @staticmethod
@@ -228,6 +242,7 @@ class MainWindowListActions:
         source = next((prompt for prompt in prompts if prompt.id == source_id), None)
         target = next((prompt for prompt in prompts if prompt.id == target_id), None)
         if source is None or target is None or self._prompt_bucket(source) != self._prompt_bucket(target):
+            logger.warning("Invalid drag reorder source_id=%d target_id=%d", source_id, target_id)
             self.statusBar().showMessage("条目只能在同一分组或同一置顶区域内排序", 3000)
             return
         bucket = [prompt.id for prompt in prompts if self._prompt_bucket(prompt) == self._prompt_bucket(source)]
@@ -237,6 +252,7 @@ class MainWindowListActions:
             self.service.reorder_prompts(bucket)
             self.refresh_prompt_list(select_id=source_id, load_selection=False)
         except ValidationError as exc:
+            logger.warning("Reorder failed source_id=%d target_id=%d error=%s", source_id, target_id, type(exc).__name__)
             self._show_error(str(exc))
 
     def _assign_prompt_by_drag(self, prompt_id: int, group_id: int) -> None:
@@ -250,4 +266,5 @@ class MainWindowListActions:
             self.refresh_prompt_list(select_id=prompt_id, load_selection=False)
             self.statusBar().showMessage("条目已移入分组", 2200)
         except ValidationError as exc:
+            logger.warning("Drop into group failed prompt_id=%d group_id=%d error=%s", prompt_id, group_id, type(exc).__name__)
             self._show_error(str(exc))

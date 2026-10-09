@@ -3,18 +3,59 @@
 from __future__ import annotations
 
 import logging
+from functools import wraps
 from pathlib import Path
+from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from .database_maintenance import DatabaseTaskThread, RestoreDatabaseDialog
+from .agent import AGENT_TOOLS
 from .models import Prompt
 from .service import ValidationError
 from .storage import StorageError
 from .ui_widgets import FillPromptDialog
 
 logger = logging.getLogger(f"{__package__}.ui")
+KNOWN_TOOL_NAMES = frozenset(tool["function"]["name"] for tool in AGENT_TOOLS)
+
+
+def _log_agent_tool(method: Callable[..., dict[str, object]]) -> Callable[..., dict[str, object]]:
+    """Record tool metadata and outcomes without storing its text arguments."""
+
+    @wraps(method)
+    def wrapped(self, name: str, arguments: dict[str, object]) -> dict[str, object]:
+        safe_name = name if isinstance(name, str) and name in KNOWN_TOOL_NAMES else "<unknown>"
+        prompt_id = arguments.get("prompt_id")
+        group_id = arguments.get("group_id")
+        content = arguments.get("content")
+        kind = arguments.get("kind")
+        logger.info(
+            "Agent tool started name=%s prompt_id=%s group_id=%s kind=%s content_chars=%s",
+            safe_name,
+            prompt_id if type(prompt_id) is int else "-",
+            group_id if type(group_id) is int else "-",
+            kind if kind in ("prompt", "fixed") else "-",
+            len(content) if isinstance(content, str) else "-",
+        )
+        try:
+            result = method(self, name, arguments)
+        except Exception as exc:
+            logger.error("Agent tool crashed name=%s error=%s", safe_name, type(exc).__name__)
+            raise
+        logger.log(
+            logging.WARNING if "error" in result else logging.INFO,
+            "Agent tool finished name=%s status=%s result_id=%s item_count=%s",
+            safe_name, "error" if "error" in result else "ok",
+            result.get("id", "-"),
+            len(result["prompts"]) if "prompts" in result else (
+                len(result["groups"]) if "groups" in result else "-"
+            ),
+        )
+        return result
+
+    return wrapped
 
 
 class MainWindowActions:
@@ -25,6 +66,7 @@ class MainWindowActions:
 
         if self._database_thread is not None:
             return
+        logger.info("User requested database backup")
         self.agent_panel.set_database_actions_enabled(False)
         self.agent_panel.status_label.setText("正在备份数据库…")
         self._database_thread = DatabaseTaskThread(self.service.backup_database)
@@ -44,9 +86,11 @@ class MainWindowActions:
 
         if self._database_thread is not None:
             return
+        logger.info("User requested database restore")
         try:
             backups = self.service.list_database_backups()
         except StorageError as exc:
+            logger.warning("Database backup list failed error=%s", type(exc).__name__)
             self._show_error(str(exc))
             return
         if not backups:
@@ -56,10 +100,12 @@ class MainWindowActions:
             return
         dialog = RestoreDatabaseDialog(backups, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
+            logger.info("User cancelled database restore")
             return
         backup_path = dialog.selected_backup()
         if backup_path is None:
             return
+        logger.info("User confirmed database restore from %s", backup_path)
         # Debounced writes still in flight belong to the database being
         # replaced; letting them fire afterwards would undo the restore.
         self._autosave_timer.stop()
@@ -79,6 +125,7 @@ class MainWindowActions:
             QApplication.restoreOverrideCursor()
             self.agent_panel.set_database_actions_enabled(True)
         self.agent_panel.status_label.setText(f"已从 {restored.parent.name} 的备份恢复数据库")
+        logger.info("Database restore completed from %s", restored)
         self._refresh_after_database_restore()
 
     def _on_database_backup_completed(self, destination: object, error: str) -> None:
@@ -93,6 +140,7 @@ class MainWindowActions:
             self.agent_panel.status_label.setText("数据库备份失败：未返回备份路径")
             return
         backup_path = Path(destination)
+        logger.info("Database backup completed at %s", backup_path)
         message = f"备份完成：{backup_path.parent.name}/{backup_path.name}"
         self.agent_panel.status_label.setText(message)
         self.statusBar().showMessage(f"数据库已备份到：{backup_path}", 6000)
@@ -146,6 +194,7 @@ class MainWindowActions:
         self.refresh_prompt_list(select_id=selected)
         self.statusBar().showMessage("数据库已恢复，界面已刷新", 4000)
 
+    @_log_agent_tool
     def execute_agent_tool(self, name: str, arguments: dict[str, object]) -> dict[str, object]:
         """Run one allow-listed Agent action on the GUI thread.
 
@@ -302,6 +351,7 @@ class MainWindowActions:
             QMessageBox.StandardButton.Cancel,
         )
         if answer != QMessageBox.StandardButton.Yes:
+            logger.info("User cancelled prompt deletion id=%d", self.current_prompt_id)
             return
         self.service.delete_prompt(self.current_prompt_id)
         self.refresh_prompt_list()
@@ -320,8 +370,10 @@ class MainWindowActions:
             self._auto_save()
         prompt = self.service.get_prompt(prompt_id)
         if prompt is None:
+            logger.warning("User requested missing prompt id=%d", prompt_id)
             self._show_error("提示词已不存在")
             return
+        logger.info("User invoked prompt id=%d kind=%s", prompt.id, prompt.kind)
         try:
             if not self.service.placeholders_for(prompt):
                 self._copy_to_clipboard(self.service.render(prompt, {}), "提示词已复制")
@@ -329,4 +381,5 @@ class MainWindowActions:
             if FillPromptDialog(self.service, prompt, self).exec() == QDialog.DialogCode.Accepted:
                 self.statusBar().showMessage("提示词已复制到剪贴板", 3500)
         except (ValidationError, StorageError) as exc:
+            logger.warning("Prompt use failed id=%d error=%s", prompt_id, type(exc).__name__)
             self._show_error(str(exc))

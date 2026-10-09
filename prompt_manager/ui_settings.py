@@ -207,6 +207,7 @@ class SettingsDialog(QDialog):
         target_provider = str(self.agent_provider_edit.currentData())
         if target_provider == self._agent_provider:
             return
+        logger.info("User changed Agent provider from %s to %s", self._agent_provider, target_provider)
         self._save_provider_config(self._agent_provider)
         self._load_provider_config(target_provider)
         self._agent_provider = target_provider
@@ -231,8 +232,10 @@ class SettingsDialog(QDialog):
         if provider == "glm":
             key = key or os.environ.get("GLM_API_KEY", "")
         if provider == "glm" and not key:
+            logger.debug("GLM model suggestions used because no API key is configured")
             self._set_model_options(GLM_KNOWN_MODELS)
             return
+        logger.info("User requested Agent model list provider=%s", provider)
         self.model_status_label.setText("正在获取模型列表…")
         thread = _ModelFetchThread(base_url, key, provider, QApplication.instance())
         thread.completed.connect(self._on_agent_models_fetched)
@@ -252,12 +255,14 @@ class SettingsDialog(QDialog):
                                (os.environ.get("GLM_API_KEY", "") if thread.provider == "glm" else ""))):
             return
         if error:
-            logger.warning("%s 模型列表获取失败: %s", thread.provider, error)
+            logger.warning("Agent model list failed provider=%s response_chars=%d", thread.provider, len(error))
             self.model_status_label.setText("无法获取模型列表；可直接输入模型名称")
             return
         if not isinstance(models, list) or not models:
+            logger.warning("Agent model list empty provider=%s", thread.provider)
             self.model_status_label.setText("服务端未返回模型；可直接输入模型名称")
             return
+        logger.info("Agent model list loaded provider=%s count=%d", thread.provider, len(models))
         self._set_model_options([str(model) for model in models])
         self.model_status_label.setText(f"已获取 {len(models)} 个模型")
 
@@ -291,6 +296,7 @@ class SettingsDialog(QDialog):
                 continue
             previous = configured.get(normalized)
             if previous is not None:
+                logger.warning("Settings save rejected duplicate shortcuts first=%s second=%s", previous, key)
                 QMessageBox.warning(
                     self,
                     "快捷键重复",
@@ -310,8 +316,10 @@ class SettingsDialog(QDialog):
         try:
             self.service.save_settings(values)
         except StorageError as exc:
+            logger.warning("Settings save failed error=%s", type(exc).__name__)
             QMessageBox.critical(self, "保存设置失败", str(exc))
             return
+        logger.info("User saved settings provider=%s shortcut_count=%d", self._agent_provider, len(configured))
         self.api_key_values = {name: config["api_key"] for name, config in self._provider_config.items()}
         self.api_key_value = current["api_key"]
         self.accept()

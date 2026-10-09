@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import (
@@ -15,6 +17,8 @@ from .models import Prompt
 from .service import PromptService
 from .storage import StorageError
 from .ui_constants import ITEM_GROUP, ITEM_PROMPT, ITEM_TYPE_ROLE, PROMPT_ID_ROLE
+
+logger = logging.getLogger(__name__)
 
 
 def truncate_display_name(name: str, max_length: int) -> str:
@@ -370,8 +374,10 @@ class FillPromptDialog(QDialog):
             self.service.save_values(self.prompt.id, values)
             self._rendered = self.service.render(self.prompt, values)
         except StorageError as exc:
+            logger.warning("Prompt fill failed id=%d error=%s", self.prompt.id, type(exc).__name__)
             QMessageBox.critical(self, "无法保存输入", str(exc))
             return
+        logger.info("User filled prompt id=%d field_count=%d output_chars=%d copied=%s", self.prompt.id, len(values), len(self._rendered), self._copy_on_accept)
         if self._copy_on_accept:
             QApplication.clipboard().setText(self._rendered)
         self.accept()
