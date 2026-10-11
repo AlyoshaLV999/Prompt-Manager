@@ -25,6 +25,7 @@ from .agent import (
 )
 from .agent_panel import AgentPanel
 from .database_maintenance import AgentBackupSession, DatabaseTaskThread, RestoreDatabaseDialog
+from .drag_exports import DEFAULT_RETENTION_MINUTES, MAX_RETENTION_MINUTES, MIN_RETENTION_MINUTES, PromptDragExportManager
 from .models import Prompt
 from .service import PromptService, ValidationError
 from .storage import StorageError
@@ -56,6 +57,12 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
     def __init__(self, service: PromptService) -> None:
         super().__init__()
         self.service = service
+        self._drag_exports = PromptDragExportManager(
+            service,
+            service.repository.database_path.parent,
+            self._read_drag_export_retention(self.service.settings()),
+            self,
+        )
         # Safety copies taken before every Agent reply; they live for this run
         # only and are removed again when the window closes.
         self._agent_backups = AgentBackupSession(service)
@@ -165,7 +172,8 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         side_header.addWidget(self.new_group_button)
         side_layout.addLayout(side_header)
 
-        self.prompt_list = PromptListWidget()
+        self.prompt_list = PromptListWidget(self._export_prompt_for_drag)
+        self.prompt_list.export_failed.connect(self._show_drag_export_error)
         self.prompt_list.currentItemChanged.connect(self._select_prompt)
         self.prompt_list.prompt_dropped.connect(self._reorder_prompt_by_drag)
         self.prompt_list.prompt_dropped_on_group.connect(self._assign_prompt_by_drag)
@@ -310,6 +318,32 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
             return max(1, min(100, int(settings.get("item_name_max_length", DEFAULT_ITEM_NAME_MAX_LENGTH))))
         except (TypeError, ValueError):
             return DEFAULT_ITEM_NAME_MAX_LENGTH
+
+    @staticmethod
+    def _read_drag_export_retention(settings: dict[str, str]) -> int:
+        """Read the persisted temporary export lifetime with safe defaults."""
+
+        try:
+            value = int(settings.get("drag_export_retention_minutes", DEFAULT_RETENTION_MINUTES))
+        except (TypeError, ValueError):
+            value = DEFAULT_RETENTION_MINUTES
+        return max(MIN_RETENTION_MINUTES, min(MAX_RETENTION_MINUTES, value))
+
+    def _show_drag_export_error(self, message: str) -> None:
+        """Show a recoverable file export failure without interrupting the user."""
+
+        self.statusBar().showMessage(message, 5000)
+
+    def _export_prompt_for_drag(self, prompt_id: int) -> Path:
+        """Save the selected editor before exporting its current database content."""
+
+        if prompt_id == self.current_prompt_id:
+            self._autosave_timer.stop()
+            self._auto_save()
+            prompt = self.service.get_prompt(prompt_id)
+            if prompt is not None and prompt.content != self.content_edit.toPlainText():
+                raise OSError("当前条目尚未成功保存，无法生成拖拽文件")
+        return self._drag_exports.export_prompt(prompt_id)
 
     def _build_format_toolbar(self) -> QHBoxLayout:
         """Build common Markdown actions and put less-used actions in a menu.
@@ -699,7 +733,9 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         logger.info("User opened settings")
         dialog = SettingsDialog(self.service, DEFAULT_SHORTCUTS | self.service.settings(), self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.item_name_max_length = self._read_item_name_max_length(self.service.settings())
+            settings = self.service.settings()
+            self.item_name_max_length = self._read_item_name_max_length(settings)
+            self._drag_exports.set_retention_minutes(self._read_drag_export_retention(settings))
             self._install_shortcuts()
             self.refresh_prompt_list(select_id=self.current_prompt_id, load_selection=False)
             self.statusBar().showMessage("设置已保存", 2500)
@@ -800,6 +836,7 @@ class MainWindow(MainWindowListActions, MainWindowActions, QMainWindow):
         self._agent_backups.discard()
         self._autosave_timer.stop()
         self._temporary_autosave_timer.stop()
+        self._drag_exports.shutdown()
         self._auto_save()
         self._save_temporary_text()
         logger.info("Main window closed")

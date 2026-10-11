@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QPainter, QPen
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QMimeData, Qt, Signal, QUrl
+from PySide6.QtGui import QDrag, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QDialog, QDialogButtonBox, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
@@ -34,14 +37,18 @@ class PromptListWidget(QListWidget):
 
     prompt_dropped = Signal(int, int)
     prompt_dropped_on_group = Signal(int, int)
+    export_failed = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    INTERNAL_PROMPT_MIME = "application/x-prompt-manager-prompt-id"
+
+    def __init__(self, export_prompt: Callable[[int], Path], parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._export_prompt = export_prompt
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
         self.setDropIndicatorShown(True)
-        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.setDefaultDropAction(Qt.DropAction.MoveAction)
         # Drop recorded by :meth:`dropEvent` and emitted by :meth:`startDrag`
         # once the drag has finished; see :meth:`startDrag` for the reason.
@@ -50,6 +57,10 @@ class PromptListWidget(QListWidget):
     def dropEvent(self, event) -> None:  # noqa: N802 - Qt override
         """Translate a drop into group assignment or same-bucket reordering."""
 
+        mime_data = event.mimeData()
+        if event.source() is not self or not mime_data.hasFormat(self.INTERNAL_PROMPT_MIME):
+            event.ignore()
+            return
         source = self.currentItem()
         target = self.itemAt(event.position().toPoint())
         if source is None or target is None or source is target:
@@ -62,28 +73,61 @@ class PromptListWidget(QListWidget):
         if target_type not in (ITEM_GROUP, ITEM_PROMPT):
             event.ignore()
             return
-        self._pending_drop = (
-            target_type,
-            int(source.data(PROMPT_ID_ROLE)),
-            int(target.data(PROMPT_ID_ROLE)),
-        )
-        event.acceptProposedAction()
+        try:
+            source_id = int(bytes(mime_data.data(self.INTERNAL_PROMPT_MIME)).decode("ascii"))
+        except (UnicodeDecodeError, ValueError):
+            event.ignore()
+            return
+        if source_id != int(source.data(PROMPT_ID_ROLE)):
+            event.ignore()
+            return
+        self._pending_drop = (target_type, source_id, int(target.data(PROMPT_ID_ROLE)))
+        event.setDropAction(Qt.DropAction.MoveAction)
+        event.accept()
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Accept only prompt drags originating in this list."""
+
+        if event.source() is self and event.mimeData().hasFormat(self.INTERNAL_PROMPT_MIME):
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Keep external file drags from being interpreted as list reorders."""
+
+        if event.source() is self and event.mimeData().hasFormat(self.INTERNAL_PROMPT_MIME):
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+        else:
+            event.ignore()
 
     def startDrag(self, supported_actions: Qt.DropActions) -> None:  # noqa: N802 - Qt override
-        """Emit the recorded drop after the drag has fully unwound.
+        """Drag a file URL externally and retain internal reorder semantics.
 
-        ``QAbstractItemView`` deletes the dragged rows from its model once a drop
-        reports a move, and it does so *after* ``dropEvent`` returns.  Rebuilding
-        the list from the database inside ``dropEvent`` therefore threw away the
-        row that the rebuild had just moved into its group, so the entry only
-        reappeared when something rebuilt the list again — which is why a group
-        had to be collapsed and expanded before the moved entry showed up.
-        Emitting here keeps that rebuild as the last change to the list, because
-        the slots rebuild it from the database after Qt is done with the drop.
+        The custom MIME field identifies an in-list move; the URL is what makes
+        the same gesture import the generated Markdown file in other apps.
         """
 
         self._pending_drop = None
-        super().startDrag(supported_actions)
+        item = self.currentItem()
+        if item is None or item.data(ITEM_TYPE_ROLE) != ITEM_PROMPT:
+            return
+        prompt_id = int(item.data(PROMPT_ID_ROLE))
+        try:
+            path: Path = self._export_prompt(prompt_id)
+        except (OSError, StorageError) as exc:
+            logger.warning("Prompt drag export failed prompt_id=%d error=%s", prompt_id, type(exc).__name__)
+            self.export_failed.emit(str(exc))
+            return
+
+        mime_data = QMimeData()
+        mime_data.setUrls([QUrl.fromLocalFile(str(path))])
+        mime_data.setData(self.INTERNAL_PROMPT_MIME, str(prompt_id).encode("ascii"))
+        drag = QDrag(self)
+        drag.setMimeData(mime_data)
+        drag.exec(supported_actions, Qt.DropAction.CopyAction)
         pending_drop, self._pending_drop = self._pending_drop, None
         if pending_drop is None:
             return

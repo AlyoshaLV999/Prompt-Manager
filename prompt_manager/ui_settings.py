@@ -17,6 +17,7 @@ from .agent import (
     GLM_KNOWN_MODELS, PROVIDER_DEFAULTS, AgentRequestError,
     fetch_glm_models, fetch_ollama_models, provider_api_key, provider_config,
 )
+from .drag_exports import DEFAULT_RETENTION_MINUTES, MAX_RETENTION_MINUTES, MIN_RETENTION_MINUTES
 from .service import PromptService
 from .storage import StorageError
 from .ui_constants import DEFAULT_ITEM_NAME_MAX_LENGTH, DEFAULT_SHORTCUTS, SHORTCUT_LABELS
@@ -96,6 +97,10 @@ class SettingsDialog(QDialog):
             item_name_max_length = int(settings.get("item_name_max_length", DEFAULT_ITEM_NAME_MAX_LENGTH))
         except (TypeError, ValueError):
             item_name_max_length = DEFAULT_ITEM_NAME_MAX_LENGTH
+        try:
+            drag_retention_minutes = int(settings.get("drag_export_retention_minutes", DEFAULT_RETENTION_MINUTES))
+        except (TypeError, ValueError):
+            drag_retention_minutes = DEFAULT_RETENTION_MINUTES
         self.setWindowTitle("设置")
         self.setMinimumSize(720, 640)
         root = QVBoxLayout(self)
@@ -120,6 +125,12 @@ class SettingsDialog(QDialog):
         self.item_name_length_edit.setSuffix(" 个字符")
         self.item_name_length_edit.setToolTip("导航栏中条目和分组名称超过此长度时显示省略号")
         form.addRow("名称显示长度", self.item_name_length_edit)
+        self.drag_retention_edit = QSpinBox()
+        self.drag_retention_edit.setRange(MIN_RETENTION_MINUTES, MAX_RETENTION_MINUTES)
+        self.drag_retention_edit.setValue(max(MIN_RETENTION_MINUTES, min(MAX_RETENTION_MINUTES, drag_retention_minutes)))
+        self.drag_retention_edit.setSuffix(" 分钟")
+        self.drag_retention_edit.setToolTip("拖拽生成的临时 Markdown 文件超过此时长后自动删除")
+        form.addRow("拖拽文件保留时间", self.drag_retention_edit)
         shortcuts_tip = QLabel("编辑器快捷键在内容编辑区或临时文本区获得焦点时生效。")
         shortcuts_tip.setObjectName("Hint")
         shortcuts_tip.setWordWrap(True)
@@ -313,6 +324,7 @@ class SettingsDialog(QDialog):
                 return
             configured[normalized] = key
         values["item_name_max_length"] = str(self.item_name_length_edit.value())
+        values["drag_export_retention_minutes"] = str(self.drag_retention_edit.value())
         self._save_provider_config(self._agent_provider)
         values["agent_provider"] = str(self.agent_provider_edit.currentData())
         for provider, config in self._provider_config.items():
