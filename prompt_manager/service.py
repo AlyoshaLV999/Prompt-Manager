@@ -206,6 +206,20 @@ class PromptService:
 
         return render_replacements(expand(prompt.content, (prompt.name,)), values)
 
+    def render_with_remembered_values(self, prompt: Prompt) -> str:
+        """Expand imports and fill every replacement from saved values or empty text.
+
+        Imported fixed presets can contain replacement markers too. Expand
+        imports first so those markers receive the same title-based remembered
+        value as markers in the selected entry; missing values become empty.
+        """
+
+        expanded = self.render(prompt, {})
+        titles = self.placeholders_for(expanded)
+        remembered = self.remembered_values(prompt.id)
+        values = {title: remembered.get(title, "") for title in titles}
+        return render_replacements(expanded, values)
+
     def settings(self) -> dict[str, str]:
         """Return persisted UI settings."""
 
