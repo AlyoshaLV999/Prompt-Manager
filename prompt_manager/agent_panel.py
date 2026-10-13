@@ -665,7 +665,12 @@ class AgentPanel(QWidget):
 
         key = provider_api_key(settings, provider)
 
-        env_key = {"openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY", "glm": "GLM_API_KEY"}.get(provider)
+        env_key = {
+            "openai": "OPENAI_API_KEY",
+            "openrouter": "OPENROUTER_API_KEY",
+            "gemini": "GEMINI_API_KEY",
+            "glm": "GLM_API_KEY",
+        }.get(provider)
         key = key or (os.environ.get(env_key, "") if env_key else "")
         thread = _CompletionThread(base_url.strip(), model.strip(), key, [SYSTEM_MESSAGE, *self.messages[-MAX_HISTORY_MESSAGES:]])
         logger.info("Agent request prepared request_id=%d provider=%s history_count=%d tool_round=%d", id(thread), provider, len(thread.messages), self._tool_rounds)
