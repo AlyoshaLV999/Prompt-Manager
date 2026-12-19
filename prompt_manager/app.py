@@ -15,6 +15,7 @@ from .logging_setup import configure_logging, install_exception_hooks
 from .service import PromptService, default_data_directory, legacy_database_candidates
 from .storage import PromptRepository, StorageError, migrate_legacy_database
 from .ui import MainWindow
+from .ui_theme import apply_app_font, apply_theme_to_application, resolve_palette
 
 
 # Stable, application-specific identifier used to tell Windows that this
@@ -115,6 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     application = QApplication([sys.argv[0]])
     application.setApplicationName("Prompt Manager")
     application.setOrganizationName("Prompt Manager")
+    application.setStyle("Fusion")
+    apply_app_font(application)
+    apply_theme_to_application(application, resolve_palette(application))
     application.setWindowIcon(create_app_icon())
     try:
         migrated_from = migrate_legacy_database(

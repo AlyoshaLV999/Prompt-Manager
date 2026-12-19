@@ -7,12 +7,12 @@ from collections.abc import Callable
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QMimeData, Qt, Signal, QUrl
+from PySide6.QtCore import QEvent, QMimeData, QRectF, Qt, Signal, QUrl
 from PySide6.QtGui import QDrag, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QDialog, QDialogButtonBox, QFormLayout,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
-    QPushButton, QSizePolicy, QStackedWidget, QTextEdit, QToolButton,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QTextEdit, QToolButton,
     QVBoxLayout, QWidget,
 )
 
@@ -20,6 +20,8 @@ from .models import Prompt
 from .service import PromptService
 from .storage import StorageError
 from .ui_constants import ITEM_GROUP, ITEM_PROMPT, ITEM_TYPE_ROLE, PROMPT_ID_ROLE
+from .ui_icons import create_icon
+from .ui_theme import LIGHT_PALETTE, ThemePalette
 
 logger = logging.getLogger(__name__)
 
@@ -152,14 +154,23 @@ class PromptListRow(QWidget):
     group_requested = Signal(int, object)
     pin_requested = Signal(int, bool)
 
-    def __init__(self, prompt: Prompt, max_name_length: int) -> None:
+    def __init__(
+        self,
+        prompt: Prompt,
+        max_name_length: int,
+        *,
+        indented: bool = False,
+        theme: ThemePalette | None = None,
+    ) -> None:
         super().__init__()
         self.prompt_id = prompt.id
         self._full_name = prompt.name
         self._max_name_length = max_name_length
+        self._pinned = prompt.is_pinned
+        self._theme = theme or LIGHT_PALETTE
         self._editing = False
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 4, 5, 4)
+        layout.setContentsMargins(22 if indented else 8, 4, 4, 4)
         layout.setSpacing(2)
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -171,11 +182,9 @@ class PromptListRow(QWidget):
         self._title_label.installEventFilter(self)
 
         self._title_edit = QLineEdit()
-        # A dedicated object name lets the stylesheet drop the global
-        # rounded frame and keep only a white background while editing,
-        # so the inline editor no longer overlaps the row's text.
         self._title_edit.setObjectName("InlineTitleEdit")
         self._title_edit.setVisible(False)
+        self._title_edit.installEventFilter(self)
         self._title_edit.editingFinished.connect(self._commit_rename)
 
         self._title_stack = QStackedWidget()
@@ -184,34 +193,56 @@ class PromptListRow(QWidget):
         self._title_stack.addWidget(self._title_label)
         self._title_stack.addWidget(self._title_edit)
 
-        pin_button = QPushButton("📌" if not prompt.is_pinned else "📍")
-        pin_button.setObjectName("PinButton")
-        pin_button.setFixedWidth(26)
-        pin_button.setCheckable(True)
-        pin_button.setChecked(prompt.is_pinned)
-        pin_button.setToolTip("置顶条目")
-        pin_button.clicked.connect(lambda checked: self.pin_requested.emit(self.prompt_id, checked))
-        group_button = QPushButton("☰")
-        group_button.setObjectName("GroupActionButton")
-        group_button.setFixedWidth(26)
-        group_button.setToolTip("设置条目所属分组")
-        group_button.clicked.connect(lambda: self.group_requested.emit(self.prompt_id, group_button))
-        copy_button = CopyButton()
-        copy_button.setFixedWidth(26)
-        copy_button.setToolTip("使用提示词")
-        copy_button.clicked.connect(lambda: self.use_requested.emit(self.prompt_id))
+        self._pin_button = QPushButton()
+        self._pin_button.setObjectName("PinButton")
+        self._pin_button.setFixedSize(26, 26)
+        self._pin_button.setCheckable(True)
+        self._pin_button.setChecked(prompt.is_pinned)
+        pin_label = "取消置顶条目" if prompt.is_pinned else "置顶条目"
+        self._pin_button.setToolTip(pin_label)
+        self._pin_button.setAccessibleName(pin_label)
+        self._pin_button.clicked.connect(lambda checked: self.pin_requested.emit(self.prompt_id, checked))
+
+        self._group_button = QPushButton()
+        self._group_button.setObjectName("GroupActionButton")
+        self._group_button.setFixedSize(26, 26)
+        self._group_button.setToolTip("设置条目所属分组")
+        self._group_button.setAccessibleName("设置条目所属分组")
+        self._group_button.clicked.connect(lambda: self.group_requested.emit(self.prompt_id, self._group_button))
+
+        self._copy_button = CopyButton()
+        self._copy_button.setFixedSize(26, 26)
+        self._copy_button.setToolTip("使用提示词")
+        self._copy_button.setAccessibleName("使用提示词")
+        self._copy_button.clicked.connect(lambda: self.use_requested.emit(self.prompt_id))
+
         layout.addWidget(self._title_stack, 1)
-        layout.addWidget(pin_button)
-        layout.addWidget(group_button)
-        layout.addWidget(copy_button)
+        layout.addWidget(self._pin_button)
+        layout.addWidget(self._group_button)
+        layout.addWidget(self._copy_button)
+        self.apply_theme(self._theme)
         self._update_title()
 
+    def apply_theme(self, theme: ThemePalette) -> None:
+        """Refresh monochrome row icon tints for ``theme``."""
+
+        self._theme = theme
+        pin_icon = "pin_filled" if self._pinned else "pin"
+        pin_color = theme.pin_text if self._pinned else theme.label_secondary
+        self._pin_button.setIcon(create_icon(pin_icon, pin_color, 14))
+        self._group_button.setIcon(create_icon("folder", theme.label_secondary, 14))
+        self._copy_button.update()
+
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt override
-        """Enter inline rename mode when the title label is double-clicked."""
+        """Enter inline rename on double-click and cancel on Escape."""
 
         if obj is self._title_label and event.type() == QEvent.Type.MouseButtonDblClick:
             self._begin_rename()
             return True
+        if obj is self._title_edit and event.type() == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                self._cancel_rename()
+                return True
         return super().eventFilter(obj, event)
 
     def _begin_rename(self) -> None:
@@ -224,6 +255,15 @@ class PromptListRow(QWidget):
         self._title_stack.setCurrentWidget(self._title_edit)
         self._title_edit.selectAll()
         self._title_edit.setFocus()
+
+    def _cancel_rename(self) -> None:
+        """Abort inline renaming without persisting changes."""
+
+        if not self._editing:
+            return
+        self._editing = False
+        self._title_edit.setText(self._full_name)
+        self._title_stack.setCurrentWidget(self._title_label)
 
     def _commit_rename(self) -> None:
         """Finish inline editing and request a rename when the name changed."""
@@ -265,16 +305,20 @@ class CopyButton(QPushButton):
         self.setAccessibleName("使用提示词")
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
-        """Paint two offset outlines so the icon is independent of system fonts."""
+        """Paint two centered overlapping rounded outlines independent of fonts."""
 
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         pen = QPen(self.palette().buttonText().color())
-        pen.setWidthF(1.4)
+        pen.setWidthF(1.3)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
-        painter.drawRect(10, 4, 10, 10)
-        painter.drawRect(5, 9, 10, 10)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        painter.drawRoundedRect(QRectF(cx - 2.5, cy - 6.0, 8.0, 9.0), 1.4, 1.4)
+        painter.drawRoundedRect(QRectF(cx - 5.5, cy - 3.0, 8.0, 9.0), 1.4, 1.4)
 
 
 class GroupListRow(QFrame):
@@ -284,44 +328,70 @@ class GroupListRow(QFrame):
     rename_requested = Signal(int)
     delete_requested = Signal(int)
 
-    def __init__(self, group_id: int, name: str, count: int, collapsed: bool, max_name_length: int) -> None:
+    def __init__(
+        self,
+        group_id: int,
+        name: str,
+        count: int,
+        collapsed: bool,
+        max_name_length: int,
+        *,
+        theme: ThemePalette | None = None,
+    ) -> None:
         super().__init__()
         self._full_name = name
         self._max_name_length = max_name_length
+        self._collapsed = collapsed
+        self._theme = theme or LIGHT_PALETTE
         self.setObjectName("GroupRow")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 4, 5, 4)
+        layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(2)
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        toggle = QToolButton()
-        toggle.setObjectName("GroupToggleButton")
-        toggle.setText("▶" if collapsed else "▼")
-        toggle.setFixedWidth(24)
-        toggle.setToolTip("展开或收起分组")
-        toggle.clicked.connect(lambda: self.toggle_requested.emit(group_id))
+        self._toggle = QToolButton()
+        self._toggle.setObjectName("GroupToggleButton")
+        self._toggle.setFixedSize(22, 22)
+        self._toggle.setToolTip("展开或收起分组")
+        self._toggle.setAccessibleName("展开或收起分组")
+        self._toggle.clicked.connect(lambda: self.toggle_requested.emit(group_id))
         name_label = QLabel()
         self._name_label = name_label
+        name_label.setObjectName("GroupTitle")
         name_label.setToolTip(name)
         name_label.setMinimumWidth(0)
         name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        name_label.setStyleSheet("font-weight: 700; color: #5146a6;")
-        count_label = QLabel(f"{count} 条")
+        count_label = QLabel(f"{count}")
         count_label.setObjectName("Meta")
-        rename = QPushButton("✎")
-        rename.setObjectName("MiniButton")
-        rename.setFixedWidth(26)
-        rename.clicked.connect(lambda: self.rename_requested.emit(group_id))
-        delete = QPushButton("🗑")
-        delete.setObjectName("MiniButton")
-        delete.setFixedWidth(26)
-        delete.clicked.connect(lambda: self.delete_requested.emit(group_id))
-        layout.addWidget(toggle)
+        count_label.setToolTip(f"该分组共有 {count} 条提示词")
+        self._rename = QPushButton()
+        self._rename.setObjectName("MiniButton")
+        self._rename.setFixedSize(24, 24)
+        self._rename.setToolTip("重命名分组")
+        self._rename.setAccessibleName("重命名分组")
+        self._rename.clicked.connect(lambda: self.rename_requested.emit(group_id))
+        self._delete = QPushButton()
+        self._delete.setObjectName("MiniButton")
+        self._delete.setFixedSize(24, 24)
+        self._delete.setToolTip("删除分组（保留其中条目）")
+        self._delete.setAccessibleName("删除分组")
+        self._delete.clicked.connect(lambda: self.delete_requested.emit(group_id))
+        layout.addWidget(self._toggle)
         layout.addWidget(name_label, 1)
         layout.addWidget(count_label)
-        layout.addWidget(rename)
-        layout.addWidget(delete)
+        layout.addWidget(self._rename)
+        layout.addWidget(self._delete)
+        self.apply_theme(self._theme)
         self._update_name()
+
+    def apply_theme(self, theme: ThemePalette) -> None:
+        """Refresh monochrome group row icons for ``theme``."""
+
+        self._theme = theme
+        chevron = "chevron_right" if self._collapsed else "chevron_down"
+        self._toggle.setIcon(create_icon(chevron, theme.label_secondary, 13))
+        self._rename.setIcon(create_icon("edit", theme.label_secondary, 13))
+        self._delete.setIcon(create_icon("trash", theme.label_secondary, 13))
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
         """Keep the group title inside the fixed-width navigation column."""
@@ -380,31 +450,52 @@ class FillPromptDialog(QDialog):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(24, 22, 24, 20)
+        root.setSpacing(12)
         title = QLabel(self.prompt.name)
-        title.setObjectName("AppTitle")
+        title.setObjectName("DialogTitle")
+        title.setWordWrap(True)
         root.addWidget(title)
         hint = QLabel("填写以下内容，输入会自动记忆到下次使用。")
         hint.setObjectName("Subtitle")
         root.addWidget(hint)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("FillScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        container = QWidget()
+        container.setObjectName("FillScrollContent")
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(0, 0, 2, 0)
+
         card = QFrame()
         card.setObjectName("FillCard")
         form = QFormLayout(card)
         form.setContentsMargins(16, 16, 16, 16)
-        form.setVerticalSpacing(14)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(12)
         values = self.service.remembered_values(self.prompt.id)
         for placeholder in self.service.placeholders_for(self.prompt):
             field = QTextEdit()
             field.setPlaceholderText(f"输入 {placeholder}")
             field.setPlainText(values.get(placeholder, ""))
-            field.setMinimumHeight(70)
+            field.setMinimumHeight(68)
             field.setMaximumHeight(130)
             field.setAcceptRichText(False)
-            form.addRow(QLabel(placeholder), field)
+            label = QLabel(placeholder)
+            label.setObjectName("CardTitle")
+            form.addRow(label, field)
             self.fields[placeholder] = field
-        root.addWidget(card, 1)
+        container_layout.addWidget(card)
+        container_layout.addStretch(1)
+        scroll.setWidget(container)
+        root.addWidget(scroll, 1)
+
         buttons = QDialogButtonBox()
         accept_button = buttons.addButton(self._accept_text, QDialogButtonBox.ButtonRole.AcceptRole)
         accept_button.setObjectName("PrimaryButton")
+        accept_button.setDefault(True)
         cancel_button = buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
         accept_button.clicked.connect(self._accept)
         cancel_button.clicked.connect(self.reject)

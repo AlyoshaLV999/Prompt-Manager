@@ -7,35 +7,32 @@ from collections.abc import Iterable
 
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat
 
-
+from .ui_theme import LIGHT_PALETTE, ThemePalette
 
 HEADING_RE = re.compile(r"^(\s{0,3})(#{1,6})(?:\s+|$)")
 IMPORT_INPUT_RE = re.compile(r"=====IMPORT:\s*([^=\n]*)$")
 
-SEARCH_MATCH_COLOR = "#fff3b0"
-SEARCH_CURRENT_COLOR = "#ffb86b"
-SEARCH_CURRENT_TEXT_COLOR = "#1f2430"
+SEARCH_MATCH_COLOR = LIGHT_PALETTE.search_match
+SEARCH_CURRENT_COLOR = LIGHT_PALETTE.search_current
+SEARCH_CURRENT_TEXT_COLOR = LIGHT_PALETTE.search_current_text
 
-# Markdown palette.  The colours follow the IntelliJ/PyCharm light scheme
-# closely enough to feel familiar while staying in the pastel family the rest of
-# the window already uses.  Keeping every entry here makes the whole scheme
-# adjustable in one place.
-HEADING_COLOR = "#5b4bd6"
-HEADING_MARKER_COLOR = "#a49ce8"
-STRONG_COLOR = "#8e3560"
-EMPHASIS_COLOR = "#9c3d6d"
-STRIKETHROUGH_COLOR = "#8a8f9c"
-CODE_COLOR = "#19745b"
-CODE_BACKGROUND_COLOR = "#eef6f1"
-FENCE_COLOR = "#7fa79a"
-MARKER_COLOR = "#c26a18"
-QUOTE_COLOR = "#4f7a68"
-LINK_COLOR = "#1a63c9"
-LINK_DESTINATION_COLOR = "#7b8aa3"
-HTML_TAG_COLOR = "#0f7b9c"
-ESCAPE_COLOR = "#b07d3a"
-RULE_COLOR = "#c3c8d4"
-TABLE_COLOR = "#a3adc2"
+# Markdown palette defaults (WCAG AA >= 4.5:1 on light canvas).
+HEADING_COLOR = LIGHT_PALETTE.md_heading
+HEADING_MARKER_COLOR = LIGHT_PALETTE.md_heading_marker
+STRONG_COLOR = LIGHT_PALETTE.md_strong
+EMPHASIS_COLOR = LIGHT_PALETTE.md_emphasis
+STRIKETHROUGH_COLOR = LIGHT_PALETTE.md_strikethrough
+CODE_COLOR = LIGHT_PALETTE.md_code
+CODE_BACKGROUND_COLOR = LIGHT_PALETTE.md_code_bg
+FENCE_COLOR = LIGHT_PALETTE.md_fence
+MARKER_COLOR = LIGHT_PALETTE.md_marker
+QUOTE_COLOR = LIGHT_PALETTE.md_quote
+LINK_COLOR = LIGHT_PALETTE.md_link
+LINK_DESTINATION_COLOR = LIGHT_PALETTE.md_link_dest
+HTML_TAG_COLOR = LIGHT_PALETTE.md_html_tag
+ESCAPE_COLOR = LIGHT_PALETTE.md_escape
+RULE_COLOR = LIGHT_PALETTE.md_rule
+TABLE_COLOR = LIGHT_PALETTE.md_table
 
 # Block-level constructs.  A fenced code block is the only construct that spans
 # lines, so it is tracked through the block state: the state encodes the fence
@@ -233,25 +230,38 @@ class MarkdownHighlighter(QSyntaxHighlighter):
     decided from its own line.
     """
 
-    def __init__(self, document) -> None:
+    def __init__(self, document, theme: ThemePalette | None = None) -> None:
         super().__init__(document)
-        self.heading = _text_format(HEADING_COLOR, bold=True)
-        self.heading_marker = _text_format(HEADING_MARKER_COLOR, bold=True)
-        self.strong = _text_format(STRONG_COLOR, bold=True)
-        self.strong_emphasis = _text_format(STRONG_COLOR, bold=True, italic=True)
-        self.emphasis = _text_format(EMPHASIS_COLOR, italic=True)
-        self.strikethrough = _text_format(STRIKETHROUGH_COLOR, strikeout=True)
-        self.code = _text_format(CODE_COLOR, background=CODE_BACKGROUND_COLOR)
-        self.fence = _text_format(FENCE_COLOR)
-        self.marker = _text_format(MARKER_COLOR)
-        self.list_marker = _text_format(MARKER_COLOR, bold=True)
-        self.quote = _text_format(QUOTE_COLOR, italic=True)
-        self.link = _text_format(LINK_COLOR, underline=True)
-        self.link_destination = _text_format(LINK_DESTINATION_COLOR)
-        self.html_tag = _text_format(HTML_TAG_COLOR)
-        self.escape = _text_format(ESCAPE_COLOR)
-        self.rule = _text_format(RULE_COLOR)
-        self.table = _text_format(TABLE_COLOR)
+        self._theme = theme or LIGHT_PALETTE
+        self._rebuild_formats(self._theme)
+
+    def _rebuild_formats(self, theme: ThemePalette) -> None:
+        """Build every text format from ``theme``."""
+
+        self.heading = _text_format(theme.md_heading, bold=True)
+        self.heading_marker = _text_format(theme.md_heading_marker, bold=True)
+        self.strong = _text_format(theme.md_strong, bold=True)
+        self.strong_emphasis = _text_format(theme.md_strong, bold=True, italic=True)
+        self.emphasis = _text_format(theme.md_emphasis, italic=True)
+        self.strikethrough = _text_format(theme.md_strikethrough, strikeout=True)
+        self.code = _text_format(theme.md_code, background=theme.md_code_bg)
+        self.fence = _text_format(theme.md_fence)
+        self.marker = _text_format(theme.md_marker)
+        self.list_marker = _text_format(theme.md_marker, bold=True)
+        self.quote = _text_format(theme.md_quote, italic=True)
+        self.link = _text_format(theme.md_link, underline=True)
+        self.link_destination = _text_format(theme.md_link_dest)
+        self.html_tag = _text_format(theme.md_html_tag)
+        self.escape = _text_format(theme.md_escape)
+        self.rule = _text_format(theme.md_rule)
+        self.table = _text_format(theme.md_table)
+
+    def apply_theme(self, theme: ThemePalette) -> None:
+        """Switch syntax colors and rehighlight the document in place."""
+
+        self._theme = theme
+        self._rebuild_formats(theme)
+        self.rehighlight()
 
     def highlightBlock(self, text: str) -> None:  # noqa: N802 - Qt override
         """Colour one document line.

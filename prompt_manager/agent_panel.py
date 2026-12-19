@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPoint, QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QPoint, QSize, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QTextCursor
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
 )
 
 from .agent import PROVIDER_DEFAULTS, AgentRequestError, provider_api_key, provider_config, request_completion
+from .ui_icons import create_icon
+from .ui_theme import LIGHT_PALETTE, ThemePalette, build_markdown_preview_css
 
 logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 8
@@ -146,8 +148,11 @@ class _CollapsibleSection(QFrame):
         content: str,
         collapsed: bool = False,
         parent: QWidget | None = None,
+        *,
+        theme: ThemePalette | None = None,
     ) -> None:
         super().__init__(parent)
+        self._theme = theme or LIGHT_PALETTE
         self.setObjectName("TranscriptEntry")
         # A row must take only its header and visible content's height.  If it
         # accepts spare scroll-area height, Qt distributes it inside the row
@@ -157,8 +162,8 @@ class _CollapsibleSection(QFrame):
         self.setProperty("entryRole", role)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(4, 2, 4, 3)
-        root.setSpacing(0)
+        root.setContentsMargins(8, 6, 8, 6)
+        root.setSpacing(2)
 
         header_layout = QHBoxLayout()
         header_layout.setContentsMargins(0, 0, 0, 0)
@@ -169,6 +174,7 @@ class _CollapsibleSection(QFrame):
         self._toggle_button.setCheckable(True)
         self._toggle_button.setChecked(not collapsed)
         self._toggle_button.setFixedSize(28, 28)
+        self._toggle_button.setIconSize(QSize(13, 13))
         label = "工具" if role == "tool" else speaker
         self._toggle_button.setAccessibleName(f"展开或收起{label}")
         self._toggle_button.toggled.connect(self._apply_collapse_state)
@@ -195,15 +201,33 @@ class _CollapsibleSection(QFrame):
         self._content_browser.setOpenExternalLinks(False)
         self._content_browser.document().setDocumentMargin(2)
         self._content_browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._content_browser.document().setDefaultStyleSheet(build_markdown_preview_css(self._theme))
         self._content_browser.document().documentLayout().documentSizeChanged.connect(self._resize_content)
         content_layout = QHBoxLayout()
-        content_layout.setContentsMargins(32, 0, 0, 0)
+        content_layout.setContentsMargins(32, 0, 0, 2)
         content_layout.setSpacing(0)
         content_layout.addWidget(self._content_browser)
         root.addLayout(content_layout)
         self._streaming = False
         self.set_content(content)
         self._apply_collapse_state(not collapsed)
+
+    def apply_theme(self, theme: ThemePalette) -> None:
+        """Update chevron icon and rendered Markdown CSS for ``theme``."""
+
+        self._theme = theme
+        self._content_browser.document().setDefaultStyleSheet(build_markdown_preview_css(theme))
+        self._refresh_chevron(self._toggle_button.isChecked())
+        # Re-render Markdown only when not actively streaming raw plain text.
+        if not self._streaming:
+            md = self._content_browser.toMarkdown()
+            if md:
+                self._content_browser.setMarkdown(md)
+        self._resize_content()
+
+    def _refresh_chevron(self, expanded: bool) -> None:
+        icon_name = "chevron_down" if expanded else "chevron_right"
+        self._toggle_button.setIcon(create_icon(icon_name, self._theme.label_secondary, 13))
 
     def set_content(self, content: str) -> None:
         """Render completed content and update its compact preview."""
@@ -241,7 +265,7 @@ class _CollapsibleSection(QFrame):
 
     def _apply_collapse_state(self, expanded: bool) -> None:
         """Update chevron, content visibility and summary for current state."""
-        self._toggle_button.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self._refresh_chevron(expanded)
         self._toggle_button.setToolTip("收起内容" if expanded else "展开内容")
         self._content_browser.setVisible(expanded)
         # Keep this stretch item in the header in both states, so the toggle
@@ -253,22 +277,56 @@ class _CollapsibleSection(QFrame):
 class _TranscriptContainer(QScrollArea):
     """Scrollable container that holds collapsible transcript sections."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, theme: ThemePalette | None = None) -> None:
         super().__init__(parent)
+        self._theme = theme or LIGHT_PALETTE
+        self.setObjectName("TranscriptScroll")
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
 
         self._container = QWidget()
+        self._container.setObjectName("TranscriptScrollContent")
         self._layout = QVBoxLayout(self._container)
-        self._layout.setContentsMargins(0, 0, 4, 0)
-        self._layout.setSpacing(2)
+        self._layout.setContentsMargins(10, 10, 10, 10)
+        self._layout.setSpacing(8)
+
+        self._empty_card = QWidget()
+        empty_layout = QVBoxLayout(self._empty_card)
+        empty_layout.setContentsMargins(16, 28, 16, 20)
+        empty_layout.setSpacing(8)
+        self._empty_icon = QLabel()
+        self._empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_title = QLabel("向 Agent 提问或管理提示词")
+        empty_title.setObjectName("CardTitle")
+        empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_desc = QLabel("支持读取、整理、修改本地提示词，也可直接拖入参考文件。")
+        empty_desc.setObjectName("Subtitle")
+        empty_desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        empty_desc.setWordWrap(True)
+        empty_layout.addWidget(self._empty_icon)
+        empty_layout.addWidget(empty_title)
+        empty_layout.addWidget(empty_desc)
+        self._layout.addWidget(self._empty_card)
+
         self._layout.addStretch(1)
         self.setWidget(self._container)
 
         self._sections: list[_CollapsibleSection] = []
         self._scroll_scheduled = False
         self._toggle_anchor: tuple[_CollapsibleSection, int] | None = None
+        self.apply_theme(self._theme)
+
+    def apply_theme(self, theme: ThemePalette) -> None:
+        """Update empty-state icon and every transcript entry for ``theme``."""
+
+        self._theme = theme
+        self._empty_icon.setPixmap(create_icon("agent", theme.label_tertiary, 28).pixmap(28, 28))
+        for section in self._sections:
+            section.apply_theme(theme)
+
+    def _sync_empty_state(self) -> None:
+        self._empty_card.setVisible(not self._sections)
 
     def clear_sections(self) -> None:
         """Remove all sections."""
@@ -277,6 +335,7 @@ class _TranscriptContainer(QScrollArea):
             section.deleteLater()
         self._sections.clear()
         self._toggle_anchor = None
+        self._sync_empty_state()
 
     def remove_first(self, count: int) -> None:
         """Discard trimmed cards without resetting the remaining collapse state."""
@@ -285,6 +344,7 @@ class _TranscriptContainer(QScrollArea):
             self._layout.removeWidget(section)
             section.deleteLater()
         del self._sections[:count]
+        self._sync_empty_state()
 
     def add_section(self, section: _CollapsibleSection) -> None:
         """Append a section before the trailing stretch."""
@@ -293,6 +353,7 @@ class _TranscriptContainer(QScrollArea):
         section._toggle_button.released.connect(lambda: QTimer.singleShot(0, self._restore_toggle_position))
         # Insert before the trailing stretch item
         self._layout.insertWidget(self._layout.count() - 1, section)
+        self._sync_empty_state()
 
     def _remember_toggle_position(self, section: _CollapsibleSection) -> None:
         """Record the clicked control's viewport position before relayout."""
@@ -357,87 +418,167 @@ class AgentPanel(QWidget):
         # request history and the transcript to that point before regenerating.
         self._retry_message_count: int | None = None
         self._retry_transcript_count: int | None = None
+        self._theme: ThemePalette = getattr(main_window, "_theme", LIGHT_PALETTE)
         self.setObjectName("AgentPanel")
         self._build_ui()
+        self.apply_theme(self._theme)
+        self.refresh_model_badge()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(6)
-        header = QWidget()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        # Row 1: identity, live model pill, and clear conversation control.
+        header = QFrame()
+        header.setObjectName("AgentHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setContentsMargins(12, 8, 10, 8)
+        header_layout.setSpacing(8)
         title = QLabel("Agent")
-        title.setStyleSheet("font-size: 18px; font-weight: 700;")
-        header_layout.addWidget(title, 1)
-        self.backup_button = QPushButton("备份数据库")
+        title.setObjectName("PanelTitle")
+        header_layout.addWidget(title)
+        self.model_badge_label = QLabel("")
+        self.model_badge_label.setObjectName("MetaPill")
+        self.model_badge_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        header_layout.addWidget(self.model_badge_label, 1)
+        self.clear_conversation_button = QPushButton("清空")
+        self.clear_conversation_button.setObjectName("SubtleButton")
+        self.clear_conversation_button.setToolTip("清除全部对话记录与待发送附件，重置 Agent 的记忆")
+        self.clear_conversation_button.setAccessibleName("清空对话")
+        self.clear_conversation_button.clicked.connect(self.clear_conversation)
+        header_layout.addWidget(self.clear_conversation_button)
+        layout.addWidget(header)
+
+        # Row 2: compact maintenance utility bar (backup, restore, unload).
+        utility_bar = QFrame()
+        utility_bar.setObjectName("AgentUtilityBar")
+        utility_layout = QHBoxLayout(utility_bar)
+        utility_layout.setContentsMargins(10, 5, 10, 5)
+        utility_layout.setSpacing(4)
+        self.backup_button = QPushButton("备份")
+        self.backup_button.setObjectName("SubtleButton")
+        self.backup_button.setIconSize(QSize(13, 13))
         self.backup_button.setToolTip("把当前数据库完整备份到数据目录中按日期命名的文件夹")
+        self.backup_button.setAccessibleName("备份数据库")
         self.backup_button.clicked.connect(self.main_window.start_database_backup)
-        header_layout.addWidget(self.backup_button)
-        self.restore_button = QPushButton("恢复数据库")
+        utility_layout.addWidget(self.backup_button)
+        self.restore_button = QPushButton("恢复")
+        self.restore_button.setObjectName("SubtleButton")
+        self.restore_button.setIconSize(QSize(13, 13))
         self.restore_button.setToolTip("从已有备份中选择一个，覆盖当前数据库并刷新界面")
+        self.restore_button.setAccessibleName("恢复数据库")
         self.restore_button.clicked.connect(self.main_window.start_database_restore)
-        header_layout.addWidget(self.restore_button)
-        self.unload_ollama_button = QPushButton("卸载 Ollama 模型")
+        utility_layout.addWidget(self.restore_button)
+        self.unload_ollama_button = QPushButton("卸载 Ollama")
+        self.unload_ollama_button.setObjectName("SubtleButton")
+        self.unload_ollama_button.setIconSize(QSize(13, 13))
         self.unload_ollama_button.setToolTip("仅从显存卸载当前 Ollama 模型，不删除模型；下次发送消息时会自动加载")
         self.unload_ollama_button.setAccessibleName("从显存卸载当前 Ollama 模型")
         self.unload_ollama_button.clicked.connect(self.main_window.start_ollama_model_unload)
-        header_layout.addWidget(self.unload_ollama_button)
-        layout.addWidget(header)
+        utility_layout.addWidget(self.unload_ollama_button)
+        utility_layout.addStretch(1)
+        layout.addWidget(utility_bar)
 
-        panel = QWidget()
+        panel = QFrame()
         panel.setObjectName("AgentConversationCard")
         conversation_layout = QVBoxLayout(panel)
-        conversation_layout.setContentsMargins(8, 8, 8, 8)
-        conversation_layout.setSpacing(6)
-        heading_row = QHBoxLayout()
-        heading = QLabel("Agent 可以读取和管理本地提示词，也可以引用附件文件")
-        heading.setObjectName("Meta")
-        heading.setWordWrap(True)
-        heading_row.addWidget(heading, 1)
-        self.clear_conversation_button = QPushButton("清空对话")
-        self.clear_conversation_button.setToolTip("清除全部对话记录与待发送附件，重置 Agent 的记忆")
-        self.clear_conversation_button.clicked.connect(self.clear_conversation)
-        heading_row.addWidget(self.clear_conversation_button)
-        conversation_layout.addLayout(heading_row)
-        self.transcript = _TranscriptContainer()
+        conversation_layout.setContentsMargins(0, 0, 0, 0)
+        conversation_layout.setSpacing(0)
+        self.transcript = _TranscriptContainer(theme=self._theme)
         conversation_layout.addWidget(self.transcript, 1)
+
+        composer = QFrame()
+        composer.setObjectName("AgentComposer")
+        composer_layout = QVBoxLayout(composer)
+        composer_layout.setContentsMargins(10, 8, 10, 10)
+        composer_layout.setSpacing(6)
+
         status_row = QHBoxLayout()
+        status_row.setSpacing(6)
         self.status_label = QLabel("就绪")
-        self.status_label.setObjectName("Meta")
+        self.status_label.setObjectName("StatusCaption")
+        self.status_label.setWordWrap(True)
         status_row.addWidget(self.status_label, 1)
         self.retry_button = QPushButton("重试")
+        self.retry_button.setObjectName("SubtleButton")
         self.retry_button.setToolTip("丢弃上一条回复，让 Agent 重新生成")
         self.retry_button.clicked.connect(self.retry_last_message)
         self.retry_button.setVisible(False)
         status_row.addWidget(self.retry_button)
-        conversation_layout.addLayout(status_row)
+        composer_layout.addLayout(status_row)
+
         self.attachment_label = QLabel()
         self.attachment_label.setObjectName("Meta")
         self.attachment_label.setWordWrap(True)
         self.attachment_label.setVisible(False)
-        conversation_layout.addWidget(self.attachment_label)
+        composer_layout.addWidget(self.attachment_label)
+
         row = QHBoxLayout()
+        row.setSpacing(6)
+        self.attach_button = QPushButton()
+        self.attach_button.setObjectName("IconButton")
+        self.attach_button.setFixedSize(28, 28)
+        self.attach_button.setIconSize(QSize(15, 15))
+        self.attach_button.setToolTip("添加参考文件")
+        self.attach_button.setAccessibleName("添加参考文件")
+        self.attach_button.clicked.connect(self._choose_attachments)
         self.input_edit = _FileDropLineEdit()
-        self.input_edit.setPlaceholderText("发送消息…（也可将文件拖到这里）")
+        self.input_edit.setPlaceholderText("发送消息…（也可拖入文件）")
+        self.input_edit.setAccessibleName("Agent 输入框")
         self.input_edit.returnPressed.connect(self.send_message)
         self.input_edit.files_dropped.connect(self._add_attachments)
-        self.attach_button = QPushButton("添加文件")
-        self.attach_button.clicked.connect(self._choose_attachments)
-        self.clear_attachments_button = QPushButton("清除附件")
+        self.clear_attachments_button = QPushButton("清除")
+        self.clear_attachments_button.setObjectName("SubtleButton")
+        self.clear_attachments_button.setToolTip("清除待发送附件")
         self.clear_attachments_button.clicked.connect(self._clear_attachments)
         self.clear_attachments_button.setVisible(False)
         self.send_button = QPushButton("发送")
+        self.send_button.setObjectName("PrimaryButton")
         self.send_button.setToolTip("发送消息（Enter）")
         self.send_button.clicked.connect(self._on_primary_button_clicked)
         row.addWidget(self.attach_button)
         row.addWidget(self.input_edit, 1)
         row.addWidget(self.clear_attachments_button)
         row.addWidget(self.send_button)
-        conversation_layout.addLayout(row)
+        composer_layout.addLayout(row)
+        conversation_layout.addWidget(composer)
         layout.addWidget(panel, 1)
         self.setMinimumWidth(300)
         self.setMaximumWidth(460)
+
+    def apply_theme(self, theme: ThemePalette) -> None:
+        """Refresh Agent panel icons and transcript styling for ``theme``."""
+
+        self._theme = theme
+        icon_color = theme.label_secondary
+        self.backup_button.setIcon(create_icon("backup", icon_color, 13))
+        self.restore_button.setIcon(create_icon("restore", icon_color, 13))
+        self.unload_ollama_button.setIcon(create_icon("unload", icon_color, 13))
+        self.attach_button.setIcon(create_icon("paperclip", icon_color, 15))
+        self.transcript.apply_theme(theme)
+
+    def refresh_model_badge(self) -> None:
+        """Show the active provider and model in the panel header pill."""
+
+        service = getattr(self.main_window, "service", None)
+        if service is None:
+            self.model_badge_label.setText("")
+            self.model_badge_label.setVisible(False)
+            return
+        try:
+            settings = service.settings()
+        except Exception:
+            self.model_badge_label.setVisible(False)
+            return
+        provider = settings.get("agent_provider", "openai")
+        if provider not in PROVIDER_DEFAULTS:
+            provider = "openai"
+        _, model = provider_config(settings, provider)
+        label = model.strip() or provider
+        self.model_badge_label.setText(label)
+        self.model_badge_label.setToolTip(f"当前服务商：{provider}\n当前模型：{label}")
+        self.model_badge_label.setVisible(True)
 
     def set_database_actions_enabled(self, enabled: bool) -> None:
         """Enable or disable database and Ollama maintenance actions."""
@@ -648,6 +789,9 @@ class AgentPanel(QWidget):
 
         self.send_button.setText("停止" if running else "发送")
         self.send_button.setToolTip("停止生成" if running else "发送消息（Enter）")
+        self.send_button.setProperty("running", running)
+        self.send_button.style().unpolish(self.send_button)
+        self.send_button.style().polish(self.send_button)
         self._refresh_retry_button()
 
     def _refresh_retry_button(self) -> None:
@@ -829,6 +973,7 @@ class AgentPanel(QWidget):
         section = _CollapsibleSection(
             speaker, content,
             collapsed=(speaker in ("工具", "系统")) if collapsed is None else collapsed,
+            theme=self._theme,
         )
         self.transcript.add_section(section)
         self.transcript.scroll_to_bottom()
@@ -855,7 +1000,7 @@ class AgentPanel(QWidget):
         self.transcript.clear_sections()
         for speaker, content in self._transcript_entries:
             collapsed = speaker in ("工具", "系统")
-            section = _CollapsibleSection(speaker, content, collapsed=collapsed)
+            section = _CollapsibleSection(speaker, content, collapsed=collapsed, theme=self._theme)
             self.transcript.add_section(section)
         self.transcript.scroll_to_bottom()
 

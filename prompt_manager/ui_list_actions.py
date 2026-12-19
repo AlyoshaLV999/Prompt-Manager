@@ -58,7 +58,7 @@ class MainWindowListActions:
             self._add_group_item(group.id, group.name, len(prompts_by_group[group.id]))
             if not self._collapsed_group_ids[group.id]:
                 for prompt in prompts_by_group[group.id]:
-                    self._add_prompt_item(prompt)
+                    self._add_prompt_item(prompt, indented=True)
         if pinned or ungrouped:
             self._add_section_item()
             for prompt in pinned:
@@ -66,7 +66,7 @@ class MainWindowListActions:
             for prompt in ungrouped:
                 self._add_prompt_item(prompt)
         self.prompt_list.blockSignals(False)
-        self.count_label.setText(f"{len(prompts)} 条 · {len(groups)} 个分组")
+        self.count_label.setText(f"{len(prompts)} 条" if not groups else f"{len(prompts)} 条 · {len(groups)} 组")
         if select_id is not None:
             for index in range(self.prompt_list.count()):
                 item = self.prompt_list.item(index)
@@ -91,6 +91,7 @@ class MainWindowListActions:
         item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
         row = GroupListRow(
             group_id, name, count, self._collapsed_group_ids[group_id], self.item_name_max_length,
+            theme=self._theme,
         )
         row.toggle_requested.connect(self.toggle_group)
         row.rename_requested.connect(self.rename_group)
@@ -110,12 +111,12 @@ class MainWindowListActions:
         self.prompt_list.addItem(item)
         self.prompt_list.setItemWidget(item, row)
 
-    def _add_prompt_item(self, prompt: Prompt) -> None:
+    def _add_prompt_item(self, prompt: Prompt, *, indented: bool = False) -> None:
         item = QListWidgetItem()
         item.setData(PROMPT_ID_ROLE, prompt.id)
         item.setData(ITEM_TYPE_ROLE, ITEM_PROMPT)
         item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled)
-        row = PromptListRow(prompt, self.item_name_max_length)
+        row = PromptListRow(prompt, self.item_name_max_length, indented=indented, theme=self._theme)
         row.use_requested.connect(self.use_prompt)
         row.rename_requested.connect(self._rename_prompt_from_list)
         row.group_requested.connect(self._show_group_menu)

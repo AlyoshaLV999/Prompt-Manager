@@ -8,14 +8,17 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Qt, Signal
 
 from .agent import OllamaStopError, stop_ollama_model
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
+    QHBoxLayout,
     QLabel,
     QVBoxLayout,
     QWidget,
@@ -23,6 +26,8 @@ from PySide6.QtWidgets import (
 
 from .service import PromptService
 from .storage import AGENT_BACKUP_STAMP_FORMAT, StorageError, agent_backup_sequence, is_agent_backup
+from .ui_icons import create_icon
+from .ui_theme import resolve_palette
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +163,7 @@ class RestoreDatabaseDialog(QDialog):
 
     def __init__(self, backups: Sequence[Path], parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        theme = getattr(parent, "_theme", resolve_palette(QApplication.instance()))
         self.setWindowTitle("恢复数据库")
         self.setMinimumWidth(460)
         root = QVBoxLayout(self)
@@ -165,18 +171,28 @@ class RestoreDatabaseDialog(QDialog):
         root.setSpacing(12)
 
         title = QLabel("恢复数据库")
-        title.setObjectName("AppTitle")
+        title.setObjectName("DialogTitle")
         root.addWidget(title)
 
-        hint = QLabel("选择要恢复的备份，点击“确定”后用它替换当前数据库，界面会立即刷新。")
+        hint = QLabel("选择要恢复的备份，点击“恢复数据库”后替换当前数据库，界面会立即刷新。")
         hint.setObjectName("Subtitle")
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        warning = QLabel("恢复会用备份内容覆盖当前的提示词、分组、设置与临时文本，且无法撤销。")
-        warning.setObjectName("Hint")
+        warning_banner = QFrame()
+        warning_banner.setObjectName("WarningBanner")
+        warning_layout = QHBoxLayout(warning_banner)
+        warning_layout.setContentsMargins(12, 10, 12, 10)
+        warning_layout.setSpacing(8)
+        warning_icon = QLabel()
+        warning_icon.setPixmap(create_icon("warning", theme.warning_text, 16).pixmap(16, 16))
+        warning_icon.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+        warning = QLabel("恢复会覆盖当前的提示词、分组、设置与临时文本，且无法撤销。")
+        warning.setObjectName("WarningText")
         warning.setWordWrap(True)
-        root.addWidget(warning)
+        warning_layout.addWidget(warning_icon)
+        warning_layout.addWidget(warning, 1)
+        root.addWidget(warning_banner)
 
         form = QFormLayout()
         self.backup_combo = QComboBox()
@@ -188,9 +204,16 @@ class RestoreDatabaseDialog(QDialog):
         root.addStretch(1)
 
         buttons = QDialogButtonBox()
-        accept_button = buttons.addButton("确定", QDialogButtonBox.ButtonRole.AcceptRole)
-        accept_button.setObjectName("PrimaryButton")
+        # Keep Cancel as the safe default and mark the irreversible action as
+        # destructive (red), never primary blue (Apple HIG Buttons > Role).
+        accept_button = buttons.addButton("恢复数据库", QDialogButtonBox.ButtonRole.AcceptRole)
+        accept_button.setObjectName("DangerButton")
+        accept_button.setAutoDefault(False)
+        accept_button.setDefault(False)
         cancel_button = buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
+        cancel_button.setAutoDefault(True)
+        cancel_button.setDefault(True)
+        cancel_button.setFocus()
         accept_button.clicked.connect(self.accept)
         cancel_button.clicked.connect(self.reject)
         root.addWidget(buttons)

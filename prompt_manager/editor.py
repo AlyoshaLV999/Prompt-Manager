@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCompleter,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -26,6 +27,8 @@ from PySide6.QtWidgets import (
     QTextEdit,
     QToolButton,
 )
+from .ui_icons import create_icon
+from .ui_theme import LIGHT_PALETTE, ThemePalette
 from .editor_highlighting import (
     chinese_initials,
     _text_format,
@@ -89,23 +92,30 @@ logger = logging.getLogger(__name__)
 class SearchReplaceBar(QFrame):
     """Inline find/replace panel attached to a :class:`MarkdownEditor`."""
 
-    def __init__(self, editor: "MarkdownEditor") -> None:
+    def __init__(self, editor: "MarkdownEditor", theme: ThemePalette | None = None) -> None:
         super().__init__(editor)
         self._editor = editor
+        self._theme = theme or LIGHT_PALETTE
         self._matches: list[QTextCursor] = []
         self._current_index = -1
         self.setObjectName("SearchReplaceBar")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setVisible(False)
+        self._shadow = QGraphicsDropShadowEffect(self)
+        self._shadow.setBlurRadius(18)
+        self._shadow.setOffset(0, 4)
+        self.setGraphicsEffect(self._shadow)
         self._build_ui()
+        self.apply_theme(self._theme)
 
     def _build_ui(self) -> None:
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 5, 8, 5)
+        layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(4)
 
         self.search_field = QLineEdit()
         self.search_field.setPlaceholderText("查找")
+        self.search_field.setAccessibleName("查找内容")
         self.search_field.setClearButtonEnabled(True)
         self.search_field.setMinimumWidth(140)
         self.search_field.textChanged.connect(self._refresh_matches)
@@ -113,37 +123,49 @@ class SearchReplaceBar(QFrame):
 
         self.counter_label = QLabel("")
         self.counter_label.setObjectName("Meta")
-        self.counter_label.setMinimumWidth(48)
+        self.counter_label.setMinimumWidth(44)
         self.counter_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self.previous_button = QToolButton()
-        self.previous_button.setText("↑")
+        self.previous_button.setObjectName("SearchBarButton")
+        self.previous_button.setFixedSize(26, 26)
         self.previous_button.setToolTip("上一个匹配 (Shift+Enter)")
+        self.previous_button.setAccessibleName("上一个匹配")
         self.previous_button.clicked.connect(self.find_previous)
 
         self.next_button = QToolButton()
-        self.next_button.setText("↓")
+        self.next_button.setObjectName("SearchBarButton")
+        self.next_button.setFixedSize(26, 26)
         self.next_button.setToolTip("下一个匹配 (Enter)")
+        self.next_button.setAccessibleName("下一个匹配")
         self.next_button.clicked.connect(self.find_next)
 
         self.replace_field = QLineEdit()
         self.replace_field.setPlaceholderText("替换为")
+        self.replace_field.setAccessibleName("替换为")
         self.replace_field.setClearButtonEnabled(True)
         self.replace_field.setMinimumWidth(140)
+        self.replace_field.installEventFilter(self)
 
         self.replace_button = QToolButton()
+        self.replace_button.setObjectName("SubtleButton")
         self.replace_button.setText("替换")
         self.replace_button.setToolTip("替换当前匹配")
+        self.replace_button.setAccessibleName("替换当前匹配")
         self.replace_button.clicked.connect(self.replace_current)
 
         self.replace_all_button = QToolButton()
+        self.replace_all_button.setObjectName("SubtleButton")
         self.replace_all_button.setText("全部替换")
         self.replace_all_button.setToolTip("替换所有匹配")
+        self.replace_all_button.setAccessibleName("全部替换")
         self.replace_all_button.clicked.connect(self.replace_all)
 
         self.close_button = QToolButton()
-        self.close_button.setText("✕")
+        self.close_button.setObjectName("SearchBarButton")
+        self.close_button.setFixedSize(26, 26)
         self.close_button.setToolTip("关闭 (Esc)")
+        self.close_button.setAccessibleName("关闭查找栏")
         self.close_button.clicked.connect(self.close_bar)
 
         layout.addWidget(self.search_field)
@@ -161,6 +183,16 @@ class SearchReplaceBar(QFrame):
             self.replace_all_button,
         )
         self._set_replace_visible(False)
+
+    def apply_theme(self, theme: ThemePalette) -> None:
+        """Refresh icon tints and floating shadow opacity for ``theme``."""
+
+        self._theme = theme
+        icon_color = theme.label_secondary
+        self.previous_button.setIcon(create_icon("arrow_up", icon_color, 14))
+        self.next_button.setIcon(create_icon("arrow_down", icon_color, 14))
+        self.close_button.setIcon(create_icon("close", icon_color, 14))
+        self._shadow.setColor(QColor(0, 0, 0, 95 if theme.is_dark else 28))
 
     def open_for(self, *, replace: bool) -> None:
         """Show the bar, optionally revealing the replacement controls."""
@@ -207,12 +239,14 @@ class SearchReplaceBar(QFrame):
     def eventFilter(self, obj, event) -> bool:  # noqa: N802 - Qt override
         """Route Escape / Enter / Shift+Enter while the search field has focus."""
 
-        if obj is self.search_field and event.type() == QEvent.Type.KeyPress:
+        if obj in (self.search_field, self.replace_field) and event.type() == QEvent.Type.KeyPress:
             if event.key() == Qt.Key.Key_Escape:
                 self.close_bar()
                 return True
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                if obj is self.replace_field:
+                    self.replace_current()
+                elif event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
                     self.find_previous()
                 else:
                     self.find_next()
@@ -339,11 +373,13 @@ class MarkdownEditor(QPlainTextEdit):
     import_name_selected = Signal(str)
     completion_visibility_changed = Signal(bool)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, theme: ThemePalette | None = None) -> None:
         super().__init__(parent)
+        self._theme = theme or LIGHT_PALETTE
         self.setTabStopDistance(4 * self.fontMetrics().horizontalAdvance(" "))
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self.highlighter = MarkdownHighlighter(self.document())
+        self.document().setDocumentMargin(14)
+        self.highlighter = MarkdownHighlighter(self.document(), theme=self._theme)
         self._completion_model = QStringListModel(self)
         self._completer = QCompleter(self._completion_model, self)
         self._completer.setWidget(self)
@@ -354,8 +390,16 @@ class MarkdownEditor(QPlainTextEdit):
         self._import_candidates: list[str] = []
         self._search_matches: list[QTextCursor] = []
         self._current_search_index = -1
-        self._search_bar = SearchReplaceBar(self)
+        self._search_bar = SearchReplaceBar(self, theme=self._theme)
         self.document().contentsChanged.connect(self._on_document_changed)
+
+    def apply_theme(self, theme: ThemePalette) -> None:
+        """Update syntax colors, search highlights, fold markers, and search bar."""
+
+        self._theme = theme
+        self.highlighter.apply_theme(theme)
+        self._search_bar.apply_theme(theme)
+        self._update_extra_selections()
 
     def open_find_bar(self) -> None:
         """Show the inline find bar and focus its search field."""
@@ -703,10 +747,10 @@ class MarkdownEditor(QPlainTextEdit):
             selection = QTextEdit.ExtraSelection()
             selection.cursor = match
             if index == self._current_search_index:
-                selection.format.setBackground(QColor(SEARCH_CURRENT_COLOR))
-                selection.format.setForeground(QColor(SEARCH_CURRENT_TEXT_COLOR))
+                selection.format.setBackground(QColor(self._theme.search_current))
+                selection.format.setForeground(QColor(self._theme.search_current_text))
             else:
-                selection.format.setBackground(QColor(SEARCH_MATCH_COLOR))
+                selection.format.setBackground(QColor(self._theme.search_match))
             selections.append(selection)
         self.setExtraSelections(selections)
 
@@ -734,8 +778,8 @@ class MarkdownEditor(QPlainTextEdit):
                         QTextCursor.MoveOperation.EndOfBlock,
                         QTextCursor.MoveMode.KeepAnchor,
                     )
-                    selection.format.setBackground(QColor("#e3e5eb"))
-                    selection.format.setForeground(QColor("#6b7280"))
+                    selection.format.setBackground(QColor(self._theme.fold_bg))
+                    selection.format.setForeground(QColor(self._theme.fold_fg))
                     selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
                     selections.append(selection)
             block = block.next()
